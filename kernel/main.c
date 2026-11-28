@@ -122,22 +122,48 @@ static void emit(u8 b)
         vga_putc((char)b);
 }
 
+
+static int utf8_cp(const char **ps)
+{
+    const unsigned char *s = (const unsigned char *)*ps;
+    unsigned c = s[0];
+
+    if (c < 0x80) {
+        *ps += 1;
+        return (int)c;
+    }
+    if ((c == 0xD0 || c == 0xD1) && s[1]) {
+        *ps += 2;
+        return (int)(((c & 0x1F) << 6) | (s[1] & 0x3F));
+    }
+    if (c == 0xE2 && s[1] == 0x80 && s[2]) {
+        *ps += 3;
+        if (s[2] == 0x94 || s[2] == 0x93)
+            return 0x2014;
+        if (s[2] == 0xA6)
+            return 0x2026;
+        return '?';
+    }
+    if (c == 0xC2 && s[1]) {
+        *ps += 2;
+        if (s[1] == 0xAB || s[1] == 0xBB)
+            return 0x00AB;
+        return '?';
+    }
+    *ps += 1;
+    return '?';
+}
+
 static void puts(const char *s)
 {
     while (*s) {
-        unsigned char c = (unsigned char)*s++;
-        if (c < 0x80) {
-            emit(c);
-            serial_putc((char)c);
-        } else if ((c == 0xD0 || c == 0xD1) && *s) {
-            unsigned char c2 = (unsigned char)*s++;
-            u32 cp = ((c & 0x1F) << 6) | (c2 & 0x3F);
-            emit(cp866_of(cp));
-            serial_putc((char)c);
-            serial_putc((char)c2);
-        } else {
-            emit('?');
-            serial_putc((char)c);
+        const char *start = s;
+        int cp = utf8_cp(&s);
+        u8 code = (cp < 0x80) ? (u8)cp : cp866_of((u32)cp);
+        emit(code);
+        while (start < s) {
+            serial_putc(*start);
+            start++;
         }
     }
 }
@@ -171,6 +197,14 @@ static u8 cp866_of(u32 cp)
         return 0xF0;
     if (cp == 0x0451)
         return 0xF1;
+    if (cp == 0x2014 || cp == 0x2013 || cp == 0x2212)
+        return '-';
+    if (cp == 0x00AB || cp == 0x00BB || cp == 0x201C || cp == 0x201D)
+        return '"';
+    if (cp == 0x2026)
+        return '.';
+    if (cp == 0x00A0)
+        return ' ';
     return '?';
 }
 
@@ -266,7 +300,7 @@ static void splash(void)
     cputs(0x08, "-----------------\n");
     cputs(0x0E, "   > ^ <     ");
     cputs(0x0A, "ОС     ");
-    cputs(0x07, "KotOS 1.0\n");
+    cputs(0x07, "KotOS 2.0\n");
     msleep(80);
     cputs(0x0E, "             ");
     cputs(0x0A, "Ядро   ");
@@ -294,7 +328,7 @@ static int hist_n = 0;
 static u32 boot_sec = 0;
 static u32 mem_upper_kb;
 
-#define KOTOS_VERSION "1.0"
+#define KOTOS_VERSION "2.0"
 #define CFG_FILE "kotos.conf"
 #define CFG_CITY_MAX 24
 
@@ -1885,7 +1919,7 @@ static void run_command(const char *cmd)
         puts(total ? "mmap" : "mem_upper");
         puts(")\n");
     } else if (streq(verb, "sysinfo") || streq(verb, "uname")) {
-        puts("KotOS 1.0 i386 Multiboot\n");
+        puts("KotOS 2.0 i386 Multiboot\n");
     } else if (streq(verb, "who") || streq(verb, "whoami")) {
         puts("root\n");
     } else if (streq(verb, "rename") || streq(verb, "ren")) {
@@ -2231,16 +2265,8 @@ static void draw_text(u32 x, u32 y, const char *s, u32 fg, u32 bg)
 {
     u32 i = 0;
     while (*s) {
-        unsigned char c = (unsigned char)*s++;
-        u8 code;
-        if (c < 0x80) {
-            code = c;
-        } else if ((c == 0xD0 || c == 0xD1) && *s) {
-            unsigned char c2 = (unsigned char)*s++;
-            code = cp866_of(((c & 0x1F) << 6) | (c2 & 0x3F));
-        } else {
-            code = '?';
-        }
+        int cp = utf8_cp(&s);
+        u8 code = (cp < 0x80) ? (u8)cp : cp866_of((u32)cp);
         draw_glyph(x + i * 8, y, code, fg, bg);
         i++;
     }
@@ -2301,14 +2327,44 @@ static const unsigned char cursor_bmp[19][12] = {
     {0,0,0,0,0,0,0,1,0,1,0,0}
 };
 
+#define APP_TERM 0
+#define APP_FILES 1
+#define APP_BROWSER 2
+#define APP_ABOUT 3
+#define APP_COUNT 4
+
+#define UI_BG1 0x0A1020
+#define UI_BG2 0x151F38
+#define UI_PANEL 0x0E1626
+#define UI_LINE 0x24304A
+#define UI_ACCENT 0x38BDF8
+#define UI_ACCENT2 0x8B5CF6
+#define UI_OK 0x34D399
+#define UI_TEXT 0xE8EEF7
+#define UI_MUTED 0x93A4BE
+#define UI_WIN 0x101A2C
+#define UI_TITLE 0x1B2740
+
 typedef struct {
     int x, y, w, h;
     const char *title;
     int visible;
+    int kind;
 } kotwin;
 
-static kotwin wins[2];
-static int order[2] = {1, 0};
+static kotwin wins[APP_COUNT];
+static int zorder[APP_COUNT] = {0, 1, 2, 3};
+static int start_open;
+
+static fat32_entry_t fents[32];
+static int fcount, fsel, fready;
+
+static char bpath[64] = "start";
+static char bpage[4096];
+static int bscroll;
+
+static char term_line[128];
+static int term_len;
 static int mouse_x = 512, mouse_y = 384;
 static int mouse_dx, mouse_dy, mouse_buttons, mouse_cycle;
 static u8 mouse_pkt[3];
@@ -2415,11 +2471,21 @@ static int mouse_poll(void)
     return 1;
 }
 
+static int clip_x0, clip_y0, clip_x1, clip_y1;
+
+static void clip_reset(void)
+{
+    clip_x0 = 0;
+    clip_y0 = 0;
+    clip_x1 = (int)fb_w;
+    clip_y1 = (int)fb_h;
+}
+
 static int hit_window(int x, int y)
 {
     int k, i;
-    for (k = 1; k >= 0; k--) {
-        i = order[k];
+    for (k = APP_COUNT - 1; k >= 0; k--) {
+        i = zorder[k];
         if (!wins[i].visible)
             continue;
         if (x >= wins[i].x && x < wins[i].x + wins[i].w &&
@@ -2431,10 +2497,85 @@ static int hit_window(int x, int y)
 
 static void focus(int i)
 {
-    if (order[1] == i)
+    int k, pos = -1;
+    for (k = 0; k < APP_COUNT; k++)
+        if (zorder[k] == i)
+            pos = k;
+    if (pos < 0 || pos == APP_COUNT - 1)
         return;
-    order[0] = order[1];
-    order[1] = i;
+    for (k = pos; k + 1 < APP_COUNT; k++)
+        zorder[k] = zorder[k + 1];
+    zorder[APP_COUNT - 1] = i;
+}
+
+static u32 mix(u32 a, u32 b, u32 t)
+{
+    u32 ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
+    u32 br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
+    u32 r = (ar * (255 - t) + br * t) / 255;
+    u32 g = (ag * (255 - t) + bg * t) / 255;
+    u32 bl = (ab * (255 - t) + bb * t) / 255;
+    return (r << 16) | (g << 8) | bl;
+}
+
+static void round_rect(u32 x, u32 y, u32 w, u32 h, u32 c, u32 r)
+{
+    u32 i;
+    if (w < 2 * r || h < 2 * r) {
+        rect(x, y, w, h, c);
+        return;
+    }
+    rect(x + r, y, w - 2 * r, h, c);
+    rect(x, y + r, r, h - 2 * r, c);
+    rect(x + w - r, y + r, r, h - 2 * r, c);
+    for (i = 0; i < r; i++) {
+        u32 d = r - i;
+        rect(x + d, y + i, w - 2 * d, 1, c);
+        rect(x + d, y + h - 1 - i, w - 2 * d, 1, c);
+    }
+}
+
+static void glyph_s(u32 x, u32 y, u8 code, u32 fg, u32 bg, u32 sc)
+{
+    u32 r, b;
+    for (r = 0; r < 16; r++) {
+        u8 bits = font866[(u32)code * 16 + r];
+        for (b = 0; b < 8; b++) {
+            u32 gx = x + b * sc, gy = y + r * sc;
+            if ((int)gx < clip_x0 || (int)gy < clip_y0 ||
+                (int)gx >= clip_x1 || (int)gy >= clip_y1)
+                continue;
+            rect(gx, gy, sc, sc, (bits & (0x80 >> b)) ? fg : bg);
+        }
+    }
+}
+
+static void draw_text_s(u32 x, u32 y, const char *s, u32 fg, u32 bg, u32 sc)
+{
+    u32 cx = x;
+    while (*s) {
+        int cp = utf8_cp(&s);
+        u8 code = (cp < 0x80) ? (u8)cp : cp866_of((u32)cp);
+        glyph_s(cx, y, code, fg, bg, sc);
+        cx += 8 * sc;
+    }
+}
+
+static u32 draw_wrapped(u32 x, u32 y, u32 maxw, const char *s, u32 fg, u32 bg, u32 sc)
+{
+    u32 cx = x;
+    u32 lh = 16 * sc;
+    while (*s) {
+        int cp = utf8_cp(&s);
+        u8 code = (cp < 0x80) ? (u8)cp : cp866_of((u32)cp);
+        if (cx + 8 * sc > x + maxw) {
+            cx = x;
+            y += lh;
+        }
+        glyph_s(cx, y, code, fg, bg, sc);
+        cx += 8 * sc;
+    }
+    return y + lh;
 }
 
 static void draw_clock(void)
@@ -2446,64 +2587,357 @@ static void draw_clock(void)
     t[0] = (char)('0' + h / 10); t[1] = (char)('0' + h % 10); t[2] = ':';
     t[3] = (char)('0' + m / 10); t[4] = (char)('0' + m % 10); t[5] = ':';
     t[6] = (char)('0' + s / 10); t[7] = (char)('0' + s % 10); t[8] = 0;
-    rect(fb_w - 96, 4, 88, 28, 0x141C26);
-    draw_text(fb_w - 88, 10, t, 0x9FB3C8, 0x141C26);
+    round_rect(fb_w - 104, 8, 94, 24, 0x16213A, 8);
+    draw_text(fb_w - 94, 12, t, UI_TEXT, 0x16213A);
+}
+
+static int dock_x0(void)
+{
+    int total = APP_COUNT * 108 + (APP_COUNT - 1) * 12 + 24;
+    return (int)fb_w / 2 - total / 2;
+}
+
+static int dock_y0(void)
+{
+    return (int)fb_h - 76;
+}
+
+static void draw_panel(void)
+{
+    rect(0, 0, fb_w, 40, UI_PANEL);
+    rect(0, 40, fb_w, 1, UI_LINE);
+    round_rect(10, 8, 24, 24, UI_ACCENT, 8);
+    draw_text(18, 12, "K", 0x06121F, UI_ACCENT);
+    draw_text(44, 12, "KotOS 2.0", UI_TEXT, UI_PANEL);
+    round_rect(146, 8, 86, 24, start_open ? UI_ACCENT : 0x16213A, 8);
+    draw_text(158, 12, "Меню", start_open ? 0x06121F : UI_TEXT,
+              start_open ? UI_ACCENT : 0x16213A);
+    round_rect(fb_w - 190, 8, 78, 24, 0x16213A, 8);
+    draw_text(fb_w - 180, 12, "FAT32", UI_OK, 0x16213A);
+    draw_clock();
+}
+
+static void draw_dock(void)
+{
+    int i, x0 = dock_x0(), y = dock_y0();
+    int total = APP_COUNT * 108 + (APP_COUNT - 1) * 12 + 24;
+    round_rect((u32)x0, (u32)y, (u32)total, 64, 0x0B1322, 18);
+    for (i = 0; i < APP_COUNT; i++) {
+        int bx = x0 + 12 + i * 120;
+        int active = wins[i].visible && zorder[APP_COUNT - 1] == i;
+        u32 bg = active ? 0x1D2B47 : 0x141F35;
+        round_rect((u32)bx, (u32)(y + 8), 108, 48, bg, 12);
+        if (i == APP_TERM)
+            round_rect((u32)(bx + 8), (u32)(y + 20), 24, 24, UI_ACCENT, 6);
+        else if (i == APP_FILES)
+            round_rect((u32)(bx + 8), (u32)(y + 20), 24, 24, UI_OK, 6);
+        else if (i == APP_BROWSER)
+            round_rect((u32)(bx + 8), (u32)(y + 20), 24, 24, UI_ACCENT2, 6);
+        else
+            round_rect((u32)(bx + 8), (u32)(y + 20), 24, 24, 0xF59E0B, 6);
+        draw_text((u32)(bx + 40), (u32)(y + 21),
+                  i == APP_TERM ? "Терминал" :
+                  i == APP_FILES ? "Файлы" :
+                  i == APP_BROWSER ? "Браузер" : "Система",
+                  UI_TEXT, bg);
+    }
+}
+
+static void draw_start_menu(void)
+{
+    int i, y = 44;
+    int h = APP_COUNT * 46 + 16;
+    round_rect(10, (u32)y, 292, (u32)h, 0x0C1424, 14);
+    for (i = 0; i < APP_COUNT; i++) {
+        int ry = y + 8 + i * 46;
+        draw_text(26, (u32)(ry + 10),
+                  i == APP_TERM ? "Терминал" :
+                  i == APP_FILES ? "Файлы" :
+                  i == APP_BROWSER ? "Браузер" : "О системе",
+                  UI_TEXT, 0x0C1424);
+        draw_text(26, (u32)(ry + 26),
+                  i == APP_TERM ? "шелл и команды" :
+                  i == APP_FILES ? "диск FAT32" :
+                  i == APP_BROWSER ? "локальные страницы" : "версия 2.0",
+                  UI_MUTED, 0x0C1424);
+        if (i == APP_TERM)
+            round_rect(280, (u32)(ry + 14), 10, 10, UI_ACCENT, 4);
+        else if (i == APP_FILES)
+            round_rect(280, (u32)(ry + 14), 10, 10, UI_OK, 4);
+        else if (i == APP_BROWSER)
+            round_rect(280, (u32)(ry + 14), 10, 10, UI_ACCENT2, 4);
+        else
+            round_rect(280, (u32)(ry + 14), 10, 10, 0xF59E0B, 4);
+    }
+}
+
+static void files_refresh(void)
+{
+    fcount = 0;
+    fsel = 0;
+    if (fat_mount())
+        fcount = fat32_list_dir(fat32_root_cluster(), fents, 32);
+    fready = 1;
+}
+
+static void app_files(int i)
+{
+    kotwin *w = &wins[i];
+    int k;
+    u32 x = (u32)w->x + 14, y = (u32)w->y + 50;
+    if (!fready)
+        files_refresh();
+    draw_text(x, y, "FAT32, корень", UI_MUTED, UI_WIN);
+    y += 24;
+    if (!fcount) {
+        draw_text(x, y + 8, "файлов нет или диск не найден", UI_MUTED, UI_WIN);
+        return;
+    }
+    for (k = 0; k < fcount && k < 12; k++) {
+        u32 bg = (k == fsel) ? 0x1D2B47 : UI_WIN;
+        if (k == fsel)
+            round_rect(x - 6, y - 2, (u32)w->w - 24, 22, bg, 6);
+        draw_text(x, y, fents[k].name, fents[k].is_dir ? UI_ACCENT : UI_TEXT, bg);
+        if (!fents[k].is_dir) {
+            u32 sz = fents[k].size, d = 1;
+            char num[12];
+            int n = 0;
+            while (sz >= 10) {
+                num[n++] = (char)('0' + sz % 10);
+                sz /= 10;
+                d++;
+            }
+            num[n++] = (char)('0' + sz);
+            num[n] = 0;
+            {
+                char rev[12];
+                int j;
+                for (j = 0; j < n; j++)
+                    rev[j] = num[n - 1 - j];
+                rev[n] = 0;
+                draw_text(x + (u32)w->w - 90, y, rev, UI_MUTED, bg);
+            }
+        }
+        y += 24;
+    }
+}
+
+static const char *browser_start_page =
+    "# KotOS 2.0\n"
+    "\n"
+    "Свой браузер: локальные страницы и файлы.\n"
+    "\n"
+    "## Что умеет\n"
+    "- окна с тенями и кнопками\n"
+    "- меню и док\n"
+    "- файлы на FAT32\n"
+    "- свой движок страниц\n"
+    "\n"
+    "## Подсказка\n"
+    "Открой Файлы и нажми Enter на текстовом файле — он откроется здесь.\n";
+
+static void browser_load(const char *path)
+{
+    str_copy(bpath, path, sizeof bpath);
+    bscroll = 0;
+    if (!path[0] || streq(path, "start")) {
+        str_copy(bpath, "start", sizeof bpath);
+        str_copy(bpage, browser_start_page, sizeof bpage);
+        return;
+    }
+    {
+        char name[FAT32_MAX_NAME];
+        u32 dir, cl;
+        fat32_entry_t e;
+        if (fat_mount() && fat_resolve(path, &dir, name, sizeof name) && name[0]) {
+            cl = fat_lookup(dir, name, &e);
+            if (cl && !e.is_dir) {
+                u32 n = fat32_read_file(cl, e.size, (u8 *)bpage, sizeof bpage - 1);
+                bpage[n] = 0;
+                return;
+            }
+        }
+        str_copy(bpage, "# Не найдено\n\nФайл не открылся или пуст.\n", sizeof bpage);
+    }
+}
+
+static void browser_draw(int i)
+{
+    kotwin *w = &wins[i];
+    u32 x = (u32)w->x + 14;
+    u32 y = (u32)w->y + 50;
+    u32 maxw = (u32)w->w - 28;
+    const char *p;
+    int cy;
+
+    round_rect(x, y, maxw, 26, 0x16213A, 8);
+    draw_text(x + 8, y + 5, bpath, UI_MUTED, 0x16213A);
+    y += 38;
+    round_rect(x, y, maxw, (u32)w->h - (y - (u32)w->y) - 10, 0x0B1322, 8);
+
+    p = bpage;
+    cy = (int)y + 8 - bscroll;
+    while (*p) {
+        char ln[300];
+        int n = 0;
+        while (*p && *p != '\n' && n < 299)
+            ln[n++] = *p++;
+        ln[n] = 0;
+        if (*p == '\n')
+            p++;
+        if (ln[0] == '#') {
+            int sc = (ln[1] == '#') ? 1 : 2;
+            const char *t = ln + (ln[1] == '#' ? 2 : 1);
+            u32 nx = x + 12;
+            while (*t == ' ')
+                t++;
+            if (sc == 1)
+                rect(nx, (u32)cy + 2, 3, 14, UI_ACCENT2);
+            cy = (int)draw_wrapped(nx + (sc == 1 ? 10 : 0), (u32)cy,
+                                   maxw - 30, t, UI_ACCENT, 0x0B1322, (u32)sc) + 4;
+        } else if (ln[0] == '-') {
+            rect(x + 14, (u32)cy + 7, 4, 4, UI_ACCENT2);
+            cy = (int)draw_wrapped(x + 26, (u32)cy, maxw - 44, ln + 1,
+                                   UI_TEXT, 0x0B1322, 1) + 2;
+        } else if (!ln[0]) {
+            cy += 8;
+        } else {
+            cy = (int)draw_wrapped(x + 12, (u32)cy, maxw - 24, ln,
+                                   UI_TEXT, 0x0B1322, 1) + 2;
+        }
+    }
+}
+
+static void app_about(int i)
+{
+    kotwin *w = &wins[i];
+    u32 x = (u32)w->x + 16, y = (u32)w->y + 54;
+    draw_text(x, y, "KotOS 2.0", UI_ACCENT, UI_WIN);
+    y += 26;
+    draw_text(x, y, "Своё ядро, без Linux.", UI_TEXT, UI_WIN);
+    y += 22;
+    draw_text(x, y, "Ring 3, RAMFS, FAT32, GUI.", UI_TEXT, UI_WIN);
+    y += 22;
+    draw_text(x, y, "Окна, док, меню, браузер.", UI_TEXT, UI_WIN);
+    y += 30;
+    draw_text(x, y, "Сборка " __DATE__, UI_MUTED, UI_WIN);
+}
+
+static void draw_close_btn(u32 x, u32 y)
+{
+    int i;
+    round_rect(x, y, 20, 20, 0x2A1B22, 6);
+    for (i = 5; i < 15; i++) {
+        px(x + i, y + i, 0xF87171);
+        px(x + 19 - i, y + i, 0xF87171);
+    }
+}
+
+static void draw_min_btn(u32 x, u32 y, int active)
+{
+    round_rect(x, y, 20, 20, active ? 0x1D2B47 : 0x22304A, 6);
+    rect(x + 5, y + 10, 10, 2, UI_TEXT);
+}
+
+static void draw_window(int i)
+{
+    kotwin *w = &wins[i];
+    int focused = (zorder[APP_COUNT - 1] == i) && !start_open;
+
+    round_rect((u32)(w->x + 6), (u32)(w->y + 8), (u32)w->w, (u32)w->h, 0x05080F, 14);
+    round_rect((u32)w->x, (u32)w->y, (u32)w->w, (u32)w->h, UI_WIN, 14);
+    round_rect((u32)w->x, (u32)w->y, (u32)w->w, 42, UI_TITLE, 14);
+    rect((u32)w->x, (u32)(w->y + 28), (u32)w->w, 14, UI_TITLE);
+    rect((u32)w->x + 12, (u32)(w->y + 41), (u32)w->w - 24, 1,
+         focused ? UI_ACCENT : UI_LINE);
+
+    draw_text((u32)w->x + 16, (u32)w->y + 12, w->title, UI_TEXT, UI_TITLE);
+    draw_close_btn((u32)(w->x + w->w - 30), (u32)(w->y + 11));
+    draw_min_btn((u32)(w->x + w->w - 58), (u32)(w->y + 11), focused);
+
+    clip_x0 = w->x + 8;
+    clip_y0 = w->y + 44;
+    clip_x1 = w->x + w->w - 8;
+    clip_y1 = w->y + w->h - 8;
+
+    if (w->kind == APP_TERM) {
+        con_redraw();
+    } else if (w->kind == APP_FILES) {
+        app_files(i);
+    } else if (w->kind == APP_BROWSER) {
+        browser_draw(i);
+    } else {
+        app_about(i);
+    }
+    clip_reset();
 }
 
 static void scene(void)
 {
     u32 x, y;
     int k, i;
+    clip_reset();
     for (y = 0; y < fb_h; y++) {
-        u32 t = y * 255 / fb_h;
-        u32 c = ((8 + t / 6) << 16) | ((12 + t / 4) << 8) | (24 + t / 3);
+        u32 c = mix(UI_BG1, UI_BG2, y * 255 / fb_h);
         u32 *row = (u32 *)((u8 *)fb + y * fb_pitch);
         for (x = 0; x < fb_w; x++)
             row[x] = c;
     }
-    rect(0, 0, fb_w, 36, 0x141C26);
-    rect(0, 36, fb_w, 1, 0x2A3A4A);
-    rect(8, 4, 44, 28, 0x1E2A36);
-    draw_text(16, 10, "KotOS", 0x22D3EE, 0x1E2A36);
-    rect(60, 4, 130, 28, 0x1E2A36);
-    draw_text(68, 10, "Терминал", 0xE6EDF3, 0x1E2A36);
-    rect(198, 4, 140, 28, 0x1E2A36);
-    draw_text(206, 10, "О системе", 0xE6EDF3, 0x1E2A36);
-    for (k = 0; k < 2; k++) {
-        i = order[k];
-        if (!wins[i].visible)
-            continue;
-        rect(wins[i].x, wins[i].y, wins[i].w, wins[i].h, 0x0E141B);
-        frame(wins[i].x, wins[i].y, wins[i].w, wins[i].h, 0x2A3A4A, 2);
-        rect(wins[i].x, wins[i].y, wins[i].w, 28, 0x2563EB);
-        draw_text(wins[i].x + 8, wins[i].y + 6, wins[i].title, 0xFFFFFF, 0x2563EB);
-        rect(wins[i].x + wins[i].w - 24, wins[i].y + 7, 14, 14, 0xF87171);
-        if (i == 1) {
-            draw_text(wins[1].x + 12, wins[1].y + 44, "KotOS 1.0", 0x22D3EE, 0x0E141B);
-            draw_text(wins[1].x + 12, wins[1].y + 70, "Своё ядро, без Linux.", 0xE6EDF3, 0x0E141B);
-            draw_text(wins[1].x + 12, wins[1].y + 96, "Ring 3, RAMFS, GUI", 0xE6EDF3, 0x0E141B);
-            draw_text(wins[1].x + 12, wins[1].y + 122, "Окна, мышь, часы", 0xE6EDF3, 0x0E141B);
-        }
+    for (k = 0; k < APP_COUNT; k++) {
+        i = zorder[k];
+        if (wins[i].visible)
+            draw_window(i);
     }
-    if (wins[0].visible)
-        con_redraw();
-    draw_clock();
+    draw_dock();
+    draw_panel();
+    if (start_open)
+        draw_start_menu();
 }
 
-static void taskbar_click(int x, int y)
+static void open_app(int i)
 {
-    if (y >= 36)
+    if (i < 0 || i >= APP_COUNT)
         return;
-    if (x >= 60 && x < 190) {
-        wins[0].visible = !wins[0].visible;
-        if (wins[0].visible)
-            focus(0);
-    } else if (x >= 198 && x < 338) {
-        wins[1].visible = !wins[1].visible;
-        if (wins[1].visible)
-            focus(1);
+    wins[i].visible = 1;
+    focus(i);
+    start_open = 0;
+    if (i == APP_FILES) {
+        fready = 0;
+        files_refresh();
+    }
+    if (i == APP_BROWSER && !bpage[0])
+        browser_load("start");
+    if (i == APP_TERM) {
+        con.ox = (u32)wins[i].x + 10;
+        con.oy = (u32)wins[i].y + 48;
     }
 }
+
+static void dock_click(int x, int y)
+{
+    int i, x0 = dock_x0(), y0 = dock_y0();
+    if (y < y0 || y >= y0 + 64)
+        return;
+    for (i = 0; i < APP_COUNT; i++) {
+        int bx = x0 + 12 + i * 120;
+        if (x >= bx && x < bx + 108)
+            open_app(i);
+    }
+}
+
+static void start_click(int x, int y)
+{
+    int i;
+    if (x >= 10 && x < 302 && y >= 44 && y < 44 + APP_COUNT * 46 + 16) {
+        i = (y - 52) / 46;
+        if (i >= 0 && i < APP_COUNT)
+            open_app(i);
+    }
+    start_open = 0;
+}
+
+#define KEY_UP 0x1001
+#define KEY_DOWN 0x1002
 
 static int kbd_poll(void)
 {
@@ -2519,6 +2953,10 @@ static int kbd_poll(void)
     if (sc == 0xAA || sc == 0xB6) { shift_down = 0; return -1; }
     if (sc & 0x80)
         return -1;
+    if (sc == 0x48)
+        return KEY_UP;
+    if (sc == 0x50)
+        return KEY_DOWN;
     c = shift_down ? kbd_map_shift[sc] : kbd_map[sc];
     return c ? (int)(u8)c : -1;
 }
@@ -2526,31 +2964,48 @@ static int kbd_poll(void)
 static void gui_open_anim(void)
 {
     int t;
-    u32 x0 = wins[0].x, y0 = wins[0].y, w0 = wins[0].w, h0 = wins[0].h;
-    for (t = 1; t <= 8; t++) {
-        u32 w = w0 * (u32)t / 8, h = h0 * (u32)t / 8;
+    u32 x0 = (u32)wins[APP_TERM].x, y0 = (u32)wins[APP_TERM].y;
+    u32 w0 = (u32)wins[APP_TERM].w, h0 = (u32)wins[APP_TERM].h;
+    for (t = 1; t <= 6; t++) {
+        u32 w = w0 * (u32)t / 6, h = h0 * (u32)t / 6;
         u32 x = x0 + (w0 - w) / 2, y = y0 + (h0 - h) / 2;
-        rect(x, y, w, h, 0x0E141B);
-        frame(x, y, w, h, 0x2563EB, 2);
-        msleep(25);
+        scene();
+        round_rect(x, y, w, h, UI_WIN, 12);
+        round_rect(x, y, w, 40, UI_TITLE, 12);
+        rect(x + 14, y + 14, 46, 4, UI_ACCENT);
+        cursor_draw();
+        msleep(18);
     }
 }
 
 static void gui_run(void)
 {
-    char line[128];
-    int line_len = 0, dragging = -1, ddx = 0, ddy = 0, last = -1, c, drag_tick = 0;
+    int dragging = -1, ddx = 0, ddy = 0, last = -1, c, drag_tick = 0, click_latch = 0;
 
     gui_running = 1;
-    wins[0].x = 120; wins[0].y = 80; wins[0].w = 656; wins[0].h = 420;
-    wins[0].title = "Терминал"; wins[0].visible = 1;
-    wins[1].x = 790; wins[1].y = 120; wins[1].w = 222; wins[1].h = 220;
-    wins[1].title = "О системе"; wins[1].visible = 1;
-    order[0] = 0; order[1] = 1;
+    wins[APP_TERM].x = 90; wins[APP_TERM].y = 110;
+    wins[APP_TERM].w = 660; wins[APP_TERM].h = 430;
+    wins[APP_TERM].title = "Терминал"; wins[APP_TERM].visible = 1; wins[APP_TERM].kind = APP_TERM;
+    wins[APP_FILES].x = 780; wins[APP_FILES].y = 100;
+    wins[APP_FILES].w = 230; wins[APP_FILES].h = 330;
+    wins[APP_FILES].title = "Файлы"; wins[APP_FILES].visible = 0; wins[APP_FILES].kind = APP_FILES;
+    wins[APP_BROWSER].x = 250; wins[APP_BROWSER].y = 170;
+    wins[APP_BROWSER].w = 700; wins[APP_BROWSER].h = 450;
+    wins[APP_BROWSER].title = "Браузер"; wins[APP_BROWSER].visible = 0; wins[APP_BROWSER].kind = APP_BROWSER;
+    wins[APP_ABOUT].x = 770; wins[APP_ABOUT].y = 430;
+    wins[APP_ABOUT].w = 240; wins[APP_ABOUT].h = 230;
+    wins[APP_ABOUT].title = "О системе"; wins[APP_ABOUT].visible = 0; wins[APP_ABOUT].kind = APP_ABOUT;
 
+    zorder[0] = APP_FILES;
+    zorder[1] = APP_BROWSER;
+    zorder[2] = APP_ABOUT;
+    zorder[3] = APP_TERM;
+
+    start_open = 0;
+    browser_load("start");
     mouse_init();
-    console_setup(wins[0].x + 8, wins[0].y + 32, 80, 24);
-    desktop();
+    console_setup((u32)wins[APP_TERM].x + 10, (u32)wins[APP_TERM].y + 48, 78, 22);
+    term_len = 0;
     beep(660, 50);
     beep(880, 60);
     gui_open_anim();
@@ -2559,6 +3014,8 @@ static void gui_run(void)
     cursor_draw();
 
     for (;;) {
+        int redraw = 0;
+
         if (mouse_poll()) {
             cursor_erase();
             mouse_x += mouse_dx;
@@ -2567,58 +3024,97 @@ static void gui_run(void)
             if (mouse_y < 0) mouse_y = 0;
             if (mouse_x > (int)fb_w - 1) mouse_x = (int)fb_w - 1;
             if (mouse_y > (int)fb_h - 1) mouse_y = (int)fb_h - 1;
+
             if (mouse_buttons & 1) {
-                if (dragging < 0) {
-                    int w = hit_window(mouse_x, mouse_y);
-                    if (w >= 0) {
-                        focus(w);
-                        if (mouse_x >= wins[w].x + wins[w].w - 24 && mouse_y < wins[w].y + 28)
-                            wins[w].visible = 0;
-                        else if (mouse_y < wins[w].y + 28) {
-                            dragging = w;
-                            ddx = mouse_x - wins[w].x;
-                            ddy = mouse_y - wins[w].y;
-                        }
+                if (!click_latch) {
+                    click_latch = 1;
+                    if (start_open) {
+                        start_click(mouse_x, mouse_y);
+                    } else if (mouse_y < 40) {
+                        if (mouse_x >= 146 && mouse_x < 232)
+                            start_open = !start_open;
+                    } else if (mouse_y >= dock_y0() && mouse_y < dock_y0() + 64) {
+                        dock_click(mouse_x, mouse_y);
                     } else {
-                        taskbar_click(mouse_x, mouse_y);
+                        int w = hit_window(mouse_x, mouse_y);
+                        if (w >= 0) {
+                            focus(w);
+                            if (mouse_x >= wins[w].x + wins[w].w - 62 &&
+                                mouse_x < wins[w].x + wins[w].w - 34 &&
+                                mouse_y < wins[w].y + 36) {
+                                wins[w].visible = 0;
+                            } else if (mouse_x >= wins[w].x + wins[w].w - 32 &&
+                                       mouse_y < wins[w].y + 36) {
+                                wins[w].visible = 0;
+                            } else if (mouse_y < wins[w].y + 42) {
+                                dragging = w;
+                                ddx = mouse_x - wins[w].x;
+                                ddy = mouse_y - wins[w].y;
+                            }
+                        }
                     }
-                    scene();
-                } else {
+                    redraw = 1;
+                } else if (dragging >= 0) {
                     wins[dragging].x = mouse_x - ddx;
                     wins[dragging].y = mouse_y - ddy;
-                    if (dragging == 0) {
-                        con.ox = wins[0].x + 8;
-                        con.oy = wins[0].y + 32;
+                    if (dragging == APP_TERM) {
+                        con.ox = (u32)wins[dragging].x + 10;
+                        con.oy = (u32)wins[dragging].y + 48;
                     }
-                    if ((++drag_tick & 3) == 0)
-                        scene();
+                    if ((++drag_tick & 1) == 0)
+                        redraw = 1;
                 }
-            } else if (dragging >= 0) {
-                dragging = -1;
-                scene();
+            } else {
+                click_latch = 0;
+                if (dragging >= 0) {
+                    dragging = -1;
+                    redraw = 1;
+                }
             }
+            if (redraw)
+                scene();
             cursor_draw();
         }
 
         c = kbd_poll();
         if (c >= 0) {
+            int top = zorder[APP_COUNT - 1];
+            if (!wins[top].visible)
+                top = -1;
             if (c == 27)
                 break;
-            if (c == '\n') {
-                putc('\n');
-                line[line_len] = 0;
-                run_command(line);
-                line_len = 0;
-                prompt();
-            } else if (c == '\b') {
-                if (line_len) {
-                    line_len--;
-                    putc('\b');
+            if (top == APP_TERM) {
+                if (c == '\n') {
+                    putc('\n');
+                    term_line[term_len] = 0;
+                    run_command(term_line);
+                    term_len = 0;
+                    prompt();
+                } else if (c == '\b') {
+                    if (term_len) {
+                        term_len--;
+                        putc('\b');
+                    }
+                } else if (c >= 32 && c < 127 && term_len < 127) {
+                    term_line[term_len++] = (char)c;
+                    putc((char)c);
                 }
-            } else if (c >= 32 && c < 127 && line_len < 127) {
-                line[line_len++] = c;
-                putc(c);
+            } else if (top == APP_FILES) {
+                if (c == KEY_UP && fsel > 0)
+                    fsel--;
+                else if (c == KEY_DOWN && fsel + 1 < fcount)
+                    fsel++;
+                else if (c == '\n' && fcount && !fents[fsel].is_dir) {
+                    browser_load(fents[fsel].name);
+                    open_app(APP_BROWSER);
+                }
+            } else if (top == APP_BROWSER) {
+                if (c == KEY_UP && bscroll > 0)
+                    bscroll -= 24;
+                else if (c == KEY_DOWN)
+                    bscroll += 24;
             }
+            scene();
         }
 
         c = (int)read_time_secs();
@@ -2635,6 +3131,7 @@ static void gui_run(void)
     vga_clear();
     splash();
 }
+
 
 extern u32 mb_magic;
 extern u32 mb_info;
