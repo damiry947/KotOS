@@ -595,7 +595,7 @@ int net_arp_probe(u32 ip, u32 wa_ms)
     f[41] = (u8)target;
 
     if (!e_rtl) {
-        delay_loop(5000000); /* ждём снятия flush-timer после init */
+        delay_loop(40000000); /* ждём снятия flush-timer после init */
         ewr(E_RCTL, 0);
         ewr(E_RDBAL, (u32)e_rxp);
         ewr(E_RDBAH, 0);
@@ -603,7 +603,7 @@ int net_arp_probe(u32 ip, u32 wa_ms)
         ewr(E_RDH, 0);
         ewr(E_RCTL, 0x0400801Au);
         ewr(E_RDT, E_RX_DESC - 1);
-        delay_loop(5000000);
+        delay_loop(40000000);
         net_trace("pre send: RCTL=");
         net_trace_u32(erd(E_RCTL));
         net_trace("CMD=");
@@ -611,10 +611,10 @@ int net_arp_probe(u32 ip, u32 wa_ms)
     }
     {
         int round;
-        for (round = 0; round < 3; round++) {
+        for (round = 0; round < 5; round++) {
             if (!net_send_frame(f, 42))
                 return 0;
-            for (t = 0; t < wa_ms / 3 + 1; t++) {
+            for (t = 0; t < wa_ms / 5 + 1; t++) {
                 while (net_poll_rx())
                     ;
                 if (arp_reply)
