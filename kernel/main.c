@@ -1382,10 +1382,22 @@ static void put_hex2(u8 v)
 }
 
 
+void net_trace(const char *s)
+{
+    puts(s);
+}
+
+void net_trace_u32(u32 v)
+{
+    putu(v);
+    putc('\n');
+}
+
 static void cmd_net(void)
 {
     u8 m[6];
     int i, ok;
+    puts("net: init...\n");
     if (!net_init()) {
         puts("Сеть: нет\n");
         puts("Адаптер не найден (RTL8139)\n");
@@ -1405,6 +1417,12 @@ static void cmd_net(void)
     puts("Шлюз 10.0.2.2: ");
     ok = net_arp_probe(NET_IP(10, 0, 2, 2), 1500);
     puts(ok ? "ARP ответил\n" : "нет ответа\n");
+    puts("rx=0x");
+    putu(net_dbg_rxst());
+    puts(" tx ok=");
+    putu(net_dbg_tx());
+    puts(" last=");
+    putu(net_dbg_txlast());
     puts("debug: TSD=");
     putu(net_dbg_tsd());
     puts(" CBR=");
@@ -1413,6 +1431,12 @@ static void cmd_net(void)
     putu(net_dbg_rx());
     puts(" CR=");
     putu(net_dbg_cr());
+    puts(" cr0=");
+    putu(net_dbg_cr0());
+    puts(" crA=");
+    putu(net_dbg_cra());
+    puts(" crB=");
+    putu(net_dbg_crb());
     putc('\n');
 }
 
@@ -3462,6 +3486,18 @@ static void kernel_idt_init(void)
     idt_load(&idtp);
 }
 
+u32 paging_mmio_entry(u32 addr)
+{
+    return pgdir[addr >> 22];
+}
+
+void paging_map_mmio(u32 addr)
+{
+    u32 idx = addr >> 22;
+    pgdir[idx] = (addr & 0xFFC00000u) | 0x83;
+    __asm__ volatile("mov %%cr3, %%eax; mov %%eax, %%cr3" ::: "eax", "memory");
+}
+
 static void paging_init(void)
 {
     u32 i, cr0;
@@ -3478,6 +3514,12 @@ static void paging_init(void)
     pgdir[0xE0000000u >> 22] = (u32)pt_lfb_e | 3;
     pgdir[0xFD000000u >> 22] = (u32)pt_lfb_f | 3;
     __asm__ volatile("mov %0, %%cr3" : : "r"((u32)pgdir) : "memory");
+    {
+        u32 cr4;
+        __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+        cr4 |= 0x10u; /* PSE: 4-МБ страницы */
+        __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
+    }
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
     cr0 |= 0x80000000u;
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");

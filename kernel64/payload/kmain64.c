@@ -44,7 +44,7 @@ static u32 con_ox = 52, con_oy = 106;
 #define UI_WIN 0x101A2C
 #define UI_TITLE 0x1B2740
 
-typedef struct { int x, y, w, h, vis; const char *title; int kind; } win_t;
+typedef struct { int x, y, w, h, vis; const char *title; int kind; int min; int max; } win_t;
 
 static win_t wins[APP_COUNT] = {
     { 80, 96, 660, 430, 1, "Терминал", APP_TERM },
@@ -246,6 +246,8 @@ static void round_rect(u32 x, u32 y, u32 w, u32 h, u32 c, u32 r)
     }
 }
 
+#define TASKBAR_H 44
+
 static void draw_clock(void)
 {
     u8 h = cmos_read(0x04), m = cmos_read(0x02), sec = cmos_read(0x00);
@@ -255,80 +257,119 @@ static void draw_clock(void)
     t[0] = (char)('0' + h / 10); t[1] = (char)('0' + h % 10); t[2] = ':';
     t[3] = (char)('0' + m / 10); t[4] = (char)('0' + m % 10); t[5] = ':';
     t[6] = (char)('0' + sec / 10); t[7] = (char)('0' + sec % 10); t[8] = 0;
-    round_rect(fw - 108, 8, 96, 24, 0x16213A, 8);
-    draw_text(fw - 98, 12, t, UI_TEXT, 0x16213A);
+    draw_text(fw - 92, fh - 30, t, UI_TEXT, 0x0E1626);
 }
 
-static int dock_x0(void)
+static void win_rect(int i, int *x, int *y, int *w, int *h)
 {
-    int total = APP_COUNT * 108 + (APP_COUNT - 1) * 12 + 24;
-    return (int)fw / 2 - total / 2;
+    win_t *k = &wins[i];
+    if (k->max) { *x = 0; *y = 0; *w = (int)fw; *h = (int)fh - TASKBAR_H; }
+    else { *x = k->x; *y = k->y; *w = k->w; *h = k->h; }
 }
 
-static int dock_y0(void)
+static const char *app_name(int i)
 {
-    return (int)fh - 76;
+    return i == APP_TERM ? "Терминал" : i == APP_FILES ? "Файлы" :
+           i == APP_BROWSER ? "Браузер" : "Система";
 }
 
-static void draw_panel(void)
+static u32 app_color(int i)
 {
-    int x0 = dock_x0();
-    (void)x0;
-    rect(0, 0, fw, 40, UI_PANEL);
-    rect(0, 40, fw, 1, UI_LINE);
-    round_rect(10, 8, 24, 24, UI_ACCENT, 8);
-    draw_text(18, 12, "K", 0x06121F, UI_ACCENT);
-    draw_text(44, 12, "KotOS x64", UI_TEXT, UI_PANEL);
-    round_rect(170, 8, 86, 24, start_open ? UI_ACCENT : 0x16213A, 8);
-    draw_utf8(182, 12, "Меню", start_open ? 0x06121F : UI_TEXT,
+    return i == APP_TERM ? UI_ACCENT : i == APP_FILES ? UI_OK :
+           i == APP_BROWSER ? UI_ACCENT2 : 0xF59E0B;
+}
+
+static void draw_taskbar(void)
+{
+    int i, x = 116;
+    rect(0, fh - TASKBAR_H, fw, TASKBAR_H, 0x0E1626);
+    rect(0, fh - TASKBAR_H, fw, 1, UI_LINE);
+    round_rect(8, fh - TASKBAR_H + 6, 96, 32, start_open ? UI_ACCENT : 0x16213A, 8);
+    round_rect(14, fh - TASKBAR_H + 12, 20, 20, UI_ACCENT, 6);
+    draw_text(20, fh - TASKBAR_H + 16, "K", 0x06121F, UI_ACCENT);
+    draw_utf8(42, fh - TASKBAR_H + 16, "Пуск", start_open ? 0x06121F : UI_TEXT,
               start_open ? UI_ACCENT : 0x16213A);
-    round_rect(fw - 250, 8, 128, 24, 0x16213A, 8);
-    draw_text(fw - 240, 12, "long mode", UI_OK, 0x16213A);
+    for (i = 0; i < APP_COUNT; i++) {
+        u32 c;
+        if (!wins[i].vis) continue;
+        c = (order[APP_COUNT - 1] == i && !wins[i].min) ? 0x1D2B47 : 0x141F35;
+        round_rect((u32)x, fh - TASKBAR_H + 8, 150, 28, c, 8);
+        round_rect((u32)(x + 8), fh - TASKBAR_H + 14, 16, 16, app_color(i), 5);
+        draw_utf8((u32)(x + 30), fh - TASKBAR_H + 14, app_name(i), UI_TEXT, c);
+        x += 158;
+    }
     draw_clock();
 }
 
-static void draw_dock(void)
+static void draw_desktop_icons(void)
 {
-    int i, x0 = dock_x0(), y = dock_y0();
-    int total = APP_COUNT * 108 + (APP_COUNT - 1) * 12 + 24;
-    round_rect((u32)x0, (u32)y, (u32)total, 64, 0x0B1322, 18);
+    int i;
     for (i = 0; i < APP_COUNT; i++) {
-        int bx = x0 + 12 + i * 120;
-        int active = wins[i].vis && order[APP_COUNT - 1] == i;
-        u32 c = active ? 0x1D2B47 : 0x141F35;
-        round_rect((u32)bx, (u32)(y + 8), 108, 48, c, 12);
-        round_rect((u32)(bx + 8), (u32)(y + 20), 24, 24,
-                   i == APP_TERM ? UI_ACCENT :
-                   i == APP_FILES ? UI_OK :
-                   i == APP_BROWSER ? UI_ACCENT2 : 0xF59E0B, 6);
-        draw_utf8((u32)(bx + 40), (u32)(y + 21),
-                  i == APP_TERM ? "Терминал" :
-                  i == APP_FILES ? "Файлы" :
-                  i == APP_BROWSER ? "Браузер" : "Система", UI_TEXT, c);
+        int x = 26, y = 26 + i * 104;
+        round_rect((u32)x, (u32)y, 56, 56, 0x16213A, 14);
+        round_rect((u32)(x + 14), (u32)(y + 14), 28, 28, app_color(i), 8);
+        round_rect((u32)(x - 8), (u32)(y + 62), 72, 20, 0x0C1424, 6);
+        draw_utf8((u32)(x - 2), (u32)(y + 66), app_name(i), UI_TEXT, 0x0C1424);
     }
 }
 
+static int menu_height(void) { return APP_COUNT * 48 + 86; }
+
 static void draw_start_menu(void)
 {
-    int i, y = 44;
-    int h = APP_COUNT * 46 + 16;
-    round_rect(10, (u32)y, 292, (u32)h, 0x0C1424, 14);
+    int i, h = menu_height();
+    int y = (int)fh - TASKBAR_H - h - 8;
+    round_rect(8, (u32)y, 300, (u32)h, 0x0C1424, 16);
+    draw_text(24, (u32)(y + 14), "KotOS x64 2.0", UI_ACCENT, 0x0C1424);
     for (i = 0; i < APP_COUNT; i++) {
-        int ry = y + 8 + i * 46;
-        draw_utf8(26, (u32)(ry + 8),
-                  i == APP_TERM ? "Терминал" :
-                  i == APP_FILES ? "Файлы" :
-                  i == APP_BROWSER ? "Браузер" : "О системе", UI_TEXT, 0x0C1424);
-        draw_utf8(26, (u32)(ry + 26),
-                  i == APP_TERM ? "шелл и команды" :
-                  i == APP_FILES ? "RAMFS" :
+        int ry = y + 44 + i * 48;
+        round_rect(22, (u32)(ry + 8), 26, 26, app_color(i), 8);
+        draw_utf8(58, (u32)(ry + 6), app_name(i), UI_TEXT, 0x0C1424);
+        draw_utf8(58, (u32)(ry + 24),
+                  i == APP_TERM ? "шелл и команды" : i == APP_FILES ? "RAMFS" :
                   i == APP_BROWSER ? "локальные страницы" : "версия 2.0",
                   UI_MUTED, 0x0C1424);
-        round_rect(280, (u32)(ry + 14), 10, 10,
-                   i == APP_TERM ? UI_ACCENT :
-                   i == APP_FILES ? UI_OK :
-                   i == APP_BROWSER ? UI_ACCENT2 : 0xF59E0B, 4);
     }
+    rect(20, (u32)(y + h - 36), 276, 1, UI_LINE);
+    draw_utf8(24, (u32)(y + h - 26), "Перезагрузка", UI_MUTED, 0x0C1424);
+}
+
+static int start_btn_hit(int x, int y)
+{
+    return x >= 8 && x < 104 && y >= (int)fh - TASKBAR_H + 6 && y < (int)fh - TASKBAR_H + 38;
+}
+
+static int icon_hit(int x, int y)
+{
+    int i;
+    for (i = 0; i < APP_COUNT; i++) {
+        int ix = 26, iy = 26 + i * 104;
+        if (x >= ix - 8 && x < ix + 64 && y >= iy && y < iy + 86) return i;
+    }
+    return -1;
+}
+
+static int task_hit(int x, int y)
+{
+    int i, tx = 116;
+    if (y < (int)fh - TASKBAR_H + 4 || y >= (int)fh - 4) return -1;
+    for (i = 0; i < APP_COUNT; i++) {
+        if (!wins[i].vis) continue;
+        if (x >= tx && x < tx + 150) return i;
+        tx += 158;
+    }
+    return -1;
+}
+
+static int menu_hit(int x, int y)
+{
+    int i, h = menu_height();
+    int my = (int)fh - TASKBAR_H - h - 8;
+    if (x < 8 || x >= 308 || y < my || y >= my + h) return -1;
+    if (y >= my + h - 40) return APP_COUNT;
+    i = (y - (my + 44)) / 48;
+    if (y >= my + 44 && i >= 0 && i < APP_COUNT) return i;
+    return -1;
 }
 
 static const char *browser_start_page =
@@ -338,7 +379,7 @@ static const char *browser_start_page =
     "\n"
     "## Что умеет\n"
     "- окна с тенями и кнопками\n"
-    "- меню и док\n"
+    "- панель задач и меню Пуск\n"
     "- свой движок страниц\n"
     "\n"
     "Открой Файлы и нажми Enter на файле.\n";
@@ -438,17 +479,20 @@ static void draw_min_btn(u32 x, u32 y, int active)
 
 static void term_origin(void)
 {
-    con_ox = (u32)wins[APP_TERM].x + 10;
-    con_oy = (u32)wins[APP_TERM].y + 48;
+    int wx, wy, ww, wh;
+    win_rect(APP_TERM, &wx, &wy, &ww, &wh);
+    con_ox = (u32)wx + 10;
+    con_oy = (u32)wy + 48;
 }
 
 static void draw_terminal_cells(void)
 {
     u32 r, c;
-    win_t *w = &wins[APP_TERM];
+    int wx, wy, ww, wh;
+    win_rect(APP_TERM, &wx, &wy, &ww, &wh);
+    term_origin();
     for (r = 0; r < CON_ROWS; r++) {
-        if ((u32)(w->y + 48) + r * 16 + 16 > (u32)(w->y + w->h - 6))
-            break;
+        if ((u32)(wy + 48) + r * 16 + 16 > (u32)(wy + wh - 6)) break;
         for (c = 0; c < CON_COLS; c++)
             glyph_c(con_ox + c * 8, con_oy + r * 16, conbuf[r][c], fg, UI_WIN);
     }
@@ -456,27 +500,32 @@ static void draw_terminal_cells(void)
 
 static void draw_win(win_t *w)
 {
-    int focused = order[APP_COUNT - 1] == w->kind && !start_open;
-
-    round_rect((u32)(w->x + 6), (u32)(w->y + 8), (u32)w->w, (u32)w->h, 0x05080F, 14);
-    round_rect((u32)w->x, (u32)w->y, (u32)w->w, (u32)w->h, UI_WIN, 14);
-    round_rect((u32)w->x, (u32)w->y, (u32)w->w, 42, UI_TITLE, 14);
-    rect((u32)w->x, (u32)(w->y + 28), (u32)w->w, 14, UI_TITLE);
-    rect((u32)w->x + 12, (u32)(w->y + 41), (u32)w->w - 24, 1,
-         focused ? UI_ACCENT : UI_LINE);
-
-    draw_utf8((u32)w->x + 16, (u32)w->y + 12, w->title, UI_TEXT, UI_TITLE);
-    draw_close_btn((u32)(w->x + w->w - 30), (u32)(w->y + 11));
-    draw_min_btn((u32)(w->x + w->w - 58), (u32)(w->y + 11), focused);
-
-    if (w->kind == APP_TERM)
-        draw_terminal_cells();
-    else if (w->kind == APP_FILES)
-        app_files(w);
-    else if (w->kind == APP_BROWSER)
-        browser_draw(w);
-    else
-        app_about(w);
+    int x, y, ww, hh, focused;
+    win_rect(w->kind, &x, &y, &ww, &hh);
+    focused = order[APP_COUNT - 1] == w->kind && !start_open && !w->min;
+    round_rect((u32)(x + 6), (u32)(y + 8), (u32)ww, (u32)hh, 0x05080F, 14);
+    round_rect((u32)x, (u32)y, (u32)ww, (u32)hh, UI_WIN, 14);
+    round_rect((u32)x, (u32)y, (u32)ww, 42, UI_TITLE, 14);
+    rect((u32)x, (u32)(y + 28), (u32)ww, 14, UI_TITLE);
+    rect((u32)(x + 12), (u32)(y + 41), (u32)(ww - 24), 1, focused ? UI_ACCENT : UI_LINE);
+    round_rect((u32)(x + 14), (u32)(y + 12), 18, 18, app_color(w->kind), 5);
+    draw_utf8((u32)(x + 40), (u32)(y + 13), w->title, UI_TEXT, UI_TITLE);
+    draw_close_btn((u32)(x + ww - 30), (u32)(y + 11));
+    draw_min_btn((u32)(x + ww - 58), (u32)(y + 11), focused);
+    round_rect((u32)(x + ww - 86), (u32)(y + 12), 18, 18, focused ? 0x1D2B47 : 0x22304A, 5);
+    rect((u32)(x + ww - 82), (u32)(y + 17), 10, 8, UI_WIN);
+    rect((u32)(x + ww - 82), (u32)(y + 17), 10, 2, UI_TEXT);
+    if (w->kind == APP_TERM) draw_terminal_cells();
+    else if (w->kind == APP_FILES) app_files(w);
+    else if (w->kind == APP_BROWSER) browser_draw(w);
+    else app_about(w);
+    if (!w->max) {
+        int g;
+        for (g = 0; g < 3; g++) {
+            rect((u32)(x + ww - 16 + g * 4), (u32)(y + hh - 16), 3, 3, UI_MUTED);
+            rect((u32)(x + ww - 16), (u32)(y + hh - 16 + g * 4), 3, 3, UI_MUTED);
+        }
+    }
 }
 
 static void draw_scene(void)
@@ -486,30 +535,26 @@ static void draw_scene(void)
     for (y = 0; y < fh; y++) {
         u32 c = mix(UI_BG1, UI_BG2, y * 255 / fh);
         u32 *row = (u32 *)((u8 *)fb + y * pitch);
-        for (x = 0; x < fw; x++)
-            row[x] = c;
+        for (x = 0; x < fw; x++) row[x] = c;
     }
+    draw_desktop_icons();
     for (k = 0; k < APP_COUNT; k++) {
         i = order[k];
-        if (wins[i].vis)
-            draw_win(&wins[i]);
+        if (wins[i].vis && !wins[i].min) draw_win(&wins[i]);
     }
-    draw_dock();
-    draw_panel();
-    if (start_open)
-        draw_start_menu();
+    draw_taskbar();
+    if (start_open) draw_start_menu();
 }
 
 static int hit_win(int x, int y)
 {
     int k, i;
     for (k = APP_COUNT - 1; k >= 0; k--) {
+        int wx, wy, ww, wh;
         i = order[k];
-        if (!wins[i].vis)
-            continue;
-        if (x >= wins[i].x && x < wins[i].x + wins[i].w &&
-            y >= wins[i].y && y < wins[i].y + wins[i].h)
-            return i;
+        if (!wins[i].vis || wins[i].min) continue;
+        win_rect(i, &wx, &wy, &ww, &wh);
+        if (x >= wx && x < wx + ww && y >= wy && y < wy + wh) return i;
     }
     return -1;
 }
@@ -531,38 +576,16 @@ static void str_copy(char *d, const char *s, int max);
 
 static void open_app(int i)
 {
-    if (i < 0 || i >= APP_COUNT)
-        return;
+    if (i < 0 || i >= APP_COUNT) return;
     wins[i].vis = 1;
+    wins[i].min = 0;
     focus_win(i);
     start_open = 0;
     if (i == APP_BROWSER && !bpage[0]) {
         str_copy(bpath, "start", sizeof bpath);
         str_copy(bpage, browser_start_page, sizeof bpage);
     }
-}
-
-static void dock_click(int x, int y)
-{
-    int i, x0 = dock_x0(), y0 = dock_y0();
-    if (y < y0 || y >= y0 + 64)
-        return;
-    for (i = 0; i < APP_COUNT; i++) {
-        int bx = x0 + 12 + i * 120;
-        if (x >= bx && x < bx + 108)
-            open_app(i);
-    }
-}
-
-static void start_click(int x, int y)
-{
-    int i;
-    if (x >= 10 && x < 302 && y >= 44 && y < 44 + APP_COUNT * 46 + 16) {
-        i = (y - 52) / 46;
-        if (i >= 0 && i < APP_COUNT)
-            open_app(i);
-    }
-    start_open = 0;
+    if (i == APP_TERM) term_origin();
 }
 
 static int mouse_cycle, mouse_buttons, mouse_dx, mouse_dy;
@@ -1054,6 +1077,8 @@ void kmain64(unsigned long mb_info)
     mb_info_addr = mb_info;
     int n = 0;
     int c;
+    int drag_l = -1, ddx = 0, ddy = 0;
+    int resize_l = -1, rdx = 0, rdy = 0;
 
     serial_init();
     fs_init();
@@ -1066,11 +1091,11 @@ void kmain64(unsigned long mb_info)
     outb(0xA1, 0xFF);
     mouse_init();
     clear_screen();
-    term_origin();
     if (!bpage[0]) {
         str_copy(bpath, "start", sizeof bpath);
         str_copy(bpage, browser_start_page, sizeof bpage);
     }
+    term_origin();
     draw_scene();
     cursor_draw();
     cx = 0; cy = 0;
@@ -1096,47 +1121,69 @@ void kmain64(unsigned long mb_info)
 
                 if (btn && !mouse_prev) {
                     if (start_open) {
-                        start_click(mx, my);
-                    } else if (my < PANEL_H) {
-                        if (mx >= 170 && mx < 256)
-                            start_open = 1;
-                    } else if (my >= dock_y0() && my < dock_y0() + 64) {
-                        dock_click(mx, my);
+                        int h = menu_hit(mx, my);
+                        if (h >= 0 && h < APP_COUNT) open_app(h);
+                        else if (h == APP_COUNT) { sport('\n'); outb(0x64, 0xFE); }
+                        else start_open = 0;
+                    } else if (start_btn_hit(mx, my)) {
+                        start_open = 1;
+                    } else if (my >= (int)fh - TASKBAR_H) {
+                        int t = task_hit(mx, my);
+                        if (t >= 0) {
+                            if (order[APP_COUNT - 1] == t && !wins[t].min) wins[t].min = 1;
+                            else { wins[t].min = 0; focus_win(t); }
+                        }
                     } else {
-                        int k = hit_win(mx, my);
-                        if (k >= 0) {
-                            win_t *w = &wins[k];
-                            focus_win(k);
-                            if (mx >= w->x + w->w - 62 && mx < w->x + w->w - 34 && my < w->y + 36)
-                                w->vis = 0;
-                            else if (mx >= w->x + w->w - 32 && my < w->y + 36)
-                                w->vis = 0;
-                            else if (my < w->y + 42) {
-                                drag_win = k;
-                                drag_dx = mx - w->x;
-                                drag_dy = my - w->y;
+                        int ic = icon_hit(mx, my);
+                        if (ic >= 0) open_app(ic);
+                        else {
+                            int k = hit_win(mx, my);
+                            if (k >= 0) {
+                                win_t *w = &wins[k];
+                                int wx, wy, ww, wh;
+                                win_rect(k, &wx, &wy, &ww, &wh);
+                                focus_win(k);
+                                if (mx >= wx + ww - 32 && my < wy + 36) w->vis = 0;
+                                else if (mx >= wx + ww - 60 && mx < wx + ww - 34 && my < wy + 36) w->min = 1;
+                                else if (mx >= wx + ww - 88 && mx < wx + ww - 62 && my < wy + 36) w->max = !w->max;
+                                else if (!w->max && mx >= wx + ww - 20 && my >= wy + wh - 20) {
+                                    resize_l = k;
+                                    rdx = wx + ww - mx;
+                                    rdy = wy + wh - my;
+                                } else if (my < wy + 42 && !w->max) {
+                                    drag_l = k;
+                                    ddx = mx - w->x;
+                                    ddy = my - w->y;
+                                }
                             }
                         }
                     }
                     draw_scene();
                 }
                 if (!btn) {
-                    if (drag_win >= 0) {
-                        drag_win = -1;
+                    if (drag_l >= 0 || resize_l >= 0) {
+                        drag_l = -1;
+                        resize_l = -1;
                         draw_scene();
                     }
-                } else if (drag_win >= 0) {
-                    win_t *w = &wins[drag_win];
-                    w->x = mx - drag_dx;
-                    w->y = my - drag_dy;
-                    if (w->x < 2) w->x = 2;
-                    if (w->y < PANEL_H + 2) w->y = PANEL_H + 2;
-                    if (w->x + w->w > (int)fw - 2) w->x = (int)fw - 2 - w->w;
-                    if (w->y + w->h > (int)fh - 80) w->y = (int)fh - 80 - w->h;
-                    if (drag_win == APP_TERM)
-                        term_origin();
-                    if ((++drag_tick & 1) == 0)
-                        draw_scene();
+                } else if (drag_l >= 0) {
+                    win_t *w = &wins[drag_l];
+                    w->x = mx - ddx;
+                    w->y = my - ddy;
+                    if (w->x < 0) w->x = 0;
+                    if (w->y < 0) w->y = 0;
+                    if (w->x + w->w > (int)fw) w->x = (int)fw - w->w;
+                    if (w->y + w->h > (int)fh - TASKBAR_H) w->y = (int)fh - TASKBAR_H - w->h;
+                    if (drag_l == APP_TERM) term_origin();
+                    draw_scene();
+                } else if (resize_l >= 0) {
+                    int nw = mx + rdx - wins[resize_l].x;
+                    int nh = my + rdy - wins[resize_l].y;
+                    if (nw < 320) nw = 320;
+                    if (nh < 200) nh = 200;
+                    wins[resize_l].w = nw;
+                    wins[resize_l].h = nh;
+                    draw_scene();
                 }
                 mouse_prev = btn;
                 cursor_draw();
@@ -1146,12 +1193,14 @@ void kmain64(unsigned long mb_info)
                 if (sec != last) { last = sec; draw_clock(); }
             }
             c = kbd_poll();
-            if (c < 0)
-                continue;
+            if (c < 0) continue;
             {
                 int top = order[APP_COUNT - 1];
-                if (!wins[top].vis)
-                    top = -1;
+                if (!wins[top].vis || wins[top].min) top = -1;
+                if (c == 27) {
+                    if (start_open) { start_open = 0; draw_scene(); }
+                    continue;
+                }
                 if (top == APP_TERM) {
                     if (c == '\n') {
                         putc_c('\n');
@@ -1168,17 +1217,12 @@ void kmain64(unsigned long mb_info)
                         sport((char)c);
                     }
                 } else if (top == APP_FILES) {
-                    if (c == KEY_UP && fsel > 0)
-                        fsel--;
-                    else if (c == KEY_DOWN)
-                        fsel++;
-                    else if (c == '\n')
-                        files_enter();
+                    if (c == 0x1001 && fsel > 0) fsel--;
+                    else if (c == 0x1002) fsel++;
+                    else if (c == '\n') files_enter();
                 } else if (top == APP_BROWSER) {
-                    if (c == KEY_UP && bscroll > 0)
-                        bscroll -= 18;
-                    else if (c == KEY_DOWN)
-                        bscroll += 18;
+                    if (c == 0x1001 && bscroll > 0) bscroll -= 18;
+                    else if (c == 0x1002) bscroll += 18;
                 }
                 draw_scene();
             }
