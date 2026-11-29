@@ -50,6 +50,13 @@ static inline u32 ninl(u16 p)
     return r;
 }
 
+static inline u16 ninw(u16 p)
+{
+    u16 r;
+    __asm__ volatile("inw %1, %0" : "=a"(r) : "Nd"(p));
+    return r;
+}
+
 static inline void noutw(u16 p, u16 v)
 {
     __asm__ volatile("outw %0, %1" : : "a"(v), "Nd"(p));
@@ -340,18 +347,21 @@ int net_init(void)
 
     cr_before = ninb(io + R_CR);
     (void)cr_before;
-    noutb(io + R_CR, CR_RST);
-    delay_loop(5000000);
     noutb(io + R_CR, 0x00);
-    delay_loop(500000);
+    delay_loop(200000);
     cr_a = ninb(io + R_CR);
 
     noutb(io + R_CONFIG1, 0x00);
     noutw(io + R_IMR, 0x0005);
     noutl(io + R_RBSTART, (u32)rxbuf);
+    net_trace("2imr="); net_trace_u32(ninb(io + R_CR));
+    noutl(io + 0x40, 0x03000700); /* TxConfig: IFG 3, DMA burst 7 */
     noutl(io + R_RCR, 0x00000087);
+    net_trace("3rcr="); net_trace_u32(ninb(io + R_CR));
+    net_trace("4tsd="); net_trace_u32(ninb(io + R_CR));
     noutl(io + R_TSD0, 0);
     rx_off = 0;
+    net_trace("5capr="); net_trace_u32(ninb(io + R_CR));
     noutw(io + R_CAPR, 0);
     noutb(io + R_CR, CR_TE | CR_RE);
     delay_loop(50000);
@@ -365,6 +375,13 @@ int net_init(void)
 
     for (t = 0; t < 6; t++)
         mac[t] = ninb(io + R_IDR0 + t);
+
+    noutw(io + 0x3C, 0x0010);
+    delay_loop(1000);
+    net_trace("IMR=");
+    net_trace_u32(ninw(io + 0x3C));
+    net_trace("CR=");
+    net_trace_u32(ninb(io + R_CR));
 
     ready = 1;
     return 1;
@@ -419,8 +436,14 @@ int net_send_frame(const u8 *frame, u32 len)
     for (i = 0; i < len; i++)
         txbuf[i] = frame[i];
     noutl(io + R_TSAD0, (u32)txbuf);
+    net_trace("pre tx: TSAD=");
+    net_trace_u32(ninl(io + R_TSAD0));
+    net_trace(" CR=");
+    net_trace_u32(ninb(io + R_CR));
     noutl(io + R_TSD0, len & 0x1FFF);
-    for (i = 0; i < 1000000; i++) {
+    net_trace("post TSD=");
+    net_trace_u32(ninl(io + R_TSD0));
+    for (i = 0; i < 200000; i++) {
         u32 st = ninl(io + R_TSD0);
         last_tsd = st;
         if (st & 0x8000) {
@@ -444,7 +467,7 @@ int net_poll_rx(void)
         return 0;
     if (!e_rtl)
         return e1000_poll();
-    cbr = (u16)(ninl(io + R_CBR) & 0xFFFF);
+    cbr = ninw(io + R_CBR);
     last_cbr = cbr;
     if (cbr == rx_off)
         return 0;
@@ -572,20 +595,33 @@ int net_arp_probe(u32 ip, u32 wa_ms)
     f[41] = (u8)target;
 
     if (!e_rtl) {
+        delay_loop(5000000); /* ждём снятия flush-timer после init */
+        ewr(E_RCTL, 0);
+        ewr(E_RDBAL, (u32)e_rxp);
+        ewr(E_RDBAH, 0);
+        ewr(E_RDLEN, E_RX_DESC * 16);
+        ewr(E_RDH, 0);
+        ewr(E_RCTL, 0x0400801Au);
+        ewr(E_RDT, E_RX_DESC - 1);
+        delay_loop(5000000);
         net_trace("pre send: RCTL=");
         net_trace_u32(erd(E_RCTL));
         net_trace("CMD=");
         net_trace_u32(pci_cfg(e_dev, 0x04));
     }
-    if (!net_send_frame(f, 42))
-        return 0;
-
-    for (t = 0; t < wa_ms; t++) {
-        while (net_poll_rx())
-            ;
-        if (arp_reply)
-            return 1;
-        delay_loop(2000);
+    {
+        int round;
+        for (round = 0; round < 3; round++) {
+            if (!net_send_frame(f, 42))
+                return 0;
+            for (t = 0; t < wa_ms / 3 + 1; t++) {
+                while (net_poll_rx())
+                    ;
+                if (arp_reply)
+                    return 1;
+                delay_loop(2000);
+            }
+        }
     }
     (void)rd32;
     return 0;
