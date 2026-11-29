@@ -73,6 +73,12 @@ static u32 pci_cfg(u8 dev, u8 off)
     return ninl(0xCFC);
 }
 
+static void pci_cmd_w(u8 dev, u16 v)
+{
+    noutl(0xCF8, 0x80000000u | ((u32)dev << 11) | 0x04);
+    noutw(0xCFC, v);
+}
+
 static void pci_cfg_w(u8 dev, u8 off, u32 v)
 {
     noutl(0xCF8, 0x80000000u | ((u32)dev << 11) | (off & 0xFC));
@@ -86,7 +92,7 @@ static int find_nic(void)
         u32 id = pci_cfg(dev, 0x00);
         if ((id & 0xFFFF) == 0x10EC && (id >> 16) == 0x8139) {
             u32 cmd = pci_cfg(dev, 0x04);
-            pci_cfg_w(dev, 0x04, cmd | 0x05);
+            pci_cmd_w(dev, (u16)(cmd | 0x05));
             io = (u16)(pci_cfg(dev, 0x10) & 0xFFFC);
             return io ? 1 : 0;
         }
@@ -125,6 +131,7 @@ static void delay_loop(u32 n)
 #define E_BUF_SZ  2048
 
 static u32 e_mmio;
+static u8 e_dev;
 static int e_ready;
 static u8 e_mac[6];
 static int e_rtl;   /* 1 — работает RTL8139, 0 — e1000 */
@@ -140,10 +147,13 @@ struct e_desc {
     u16 special;
 };
 
-static struct e_desc e_rx[E_RX_DESC] __attribute__((aligned(16)));
-static struct e_desc e_tx[E_TX_DESC] __attribute__((aligned(16)));
-static u8 e_rxbuf[E_RX_DESC][E_BUF_SZ] __attribute__((aligned(16)));
-static u8 e_txbuf[E_TX_DESC][E_BUF_SZ] __attribute__((aligned(16)));
+static struct e_desc e_rx[E_RX_DESC + 1];
+static struct e_desc *e_rxp;
+static struct e_desc e_tx[E_TX_DESC] __attribute__((aligned(4096)));
+static u8 e_rxbuf[E_RX_DESC * E_BUF_SZ + 16];
+static u8 *e_rxbp;
+static u8 e_txbuf[E_TX_DESC * E_BUF_SZ + 16];
+static u8 *e_txbp;
 static u16 e_rx_cur, e_tx_cur;
 static u32 e_tx_ok, e_tx_last;
 
@@ -162,10 +172,14 @@ static int e1000_find(void)
             u32 bar = pci_cfg(dev, 0x10) & 0xFFFFFFF0u;
             u32 bar_hi = pci_cfg(dev, 0x14);
             u32 cmd = pci_cfg(dev, 0x04);
-            pci_cfg_w(dev, 0x04, cmd | 0x06);
+            pci_cmd_w(dev, (u16)((cmd | 0x06) & ~0x01u));
+            cmd = pci_cfg(dev, 0x04);
+            net_trace("CMD=");
+            net_trace_u32(cmd);
             if (!bar)
                 return 0;
             e_mmio = bar;
+            e_dev = dev;
             net_trace("BAR0=");
             net_trace_u32(bar);
             net_trace("BAR1=");
@@ -208,24 +222,35 @@ static int e1000_init(void)
             break;
 
     ewr(E_CTRL, erd(E_CTRL) | 0x00000040u); /* SLU: link up */
+    net_trace("CTRL=");
+    net_trace_u32(erd(E_CTRL));
     net_trace("[e1000] сброс ок\n");
     e1000_read_mac();
+    /* RAR0: адрес валиден + приём юникаста */
+    ewr(E_RAL, (u32)e_mac[0] | ((u32)e_mac[1] << 8) |
+               ((u32)e_mac[2] << 16) | ((u32)e_mac[3] << 24));
+    ewr(E_RAH, ((u32)e_mac[4] | ((u32)e_mac[5] << 8)) | 0x80000000u);
 
+    e_rxp = (struct e_desc *)(((u32)e_rx + 15u) & ~15u);
+    e_rxbp = (u8 *)(((u32)e_rxbuf + 15u) & ~15u);
+    e_txbp = (u8 *)(((u32)e_txbuf + 15u) & ~15u);
     for (i = 0; i < E_RX_DESC; i++) {
-        e_rx[i].addr_lo = (u32)e_rxbuf[i];
-        e_rx[i].addr_hi = 0;
-        e_rx[i].status = 0;
+        e_rxp[i].addr_lo = (u32)(e_rxbp + (u32)i * E_BUF_SZ);
+        e_rxp[i].addr_hi = 0;
+        e_rxp[i].status = 0;
     }
-    ewr(E_RDBAL, (u32)e_rx);
+    ewr(E_RDBAL, (u32)e_rxp);
     ewr(E_RDBAH, 0);
-    ewr(E_RDLEN, sizeof e_rx);
+    ewr(E_RDLEN, E_RX_DESC * sizeof(struct e_desc));
     ewr(E_RDH, 0);
+    ewr(E_RCTL, 0x0400801Au); /* EN|UPE|MPE|BAM|SECRC — promisc */
     ewr(E_RDT, E_RX_DESC - 1);
-    ewr(E_RCTL, 0x04008002u);
+    net_trace("RCTL1=");
+    net_trace_u32(erd(E_RCTL));
     net_trace("[e1000] RX ок\n");
 
     for (i = 0; i < E_TX_DESC; i++) {
-        e_tx[i].addr_lo = (u32)e_txbuf[i];
+        e_tx[i].addr_lo = (u32)(e_txbp + (u32)i * E_BUF_SZ);
         e_tx[i].addr_hi = 0;
         e_tx[i].status = 1;
     }
@@ -254,7 +279,7 @@ static int e1000_send(const u8 *frame, u32 len)
         return 0;
     d = &e_tx[e_tx_cur];
     for (i = 0; i < len; i++)
-        e_txbuf[e_tx_cur][i] = frame[i];
+        e_txbp[(u32)e_tx_cur * E_BUF_SZ + i] = frame[i];
     d->len = (u16)len;
     d->csum = 0;
     d->css = 0;
@@ -274,14 +299,14 @@ static int e1000_send(const u8 *frame, u32 len)
 
 static int e1000_poll(void)
 {
-    struct e_desc *d = &e_rx[e_rx_cur];
+    struct e_desc *d = &e_rxp[e_rx_cur];
     u16 len, i;
 
     if (!(d->status & 1))
         return 0;
     len = d->len;
     if (len >= 42 && len <= E_BUF_SZ) {
-        u8 *f = e_rxbuf[e_rx_cur];
+        u8 *f = e_rxbp + (u32)e_rx_cur * E_BUF_SZ;
         if (f[12] == 0x08 && f[13] == 0x06) {
             u16 op = (u16)((f[20] << 8) | f[21]);
             if (op == 2)
@@ -314,8 +339,11 @@ int net_init(void)
     e_rtl = 1;
 
     cr_before = ninb(io + R_CR);
+    (void)cr_before;
+    noutb(io + R_CR, CR_RST);
+    delay_loop(5000000);
     noutb(io + R_CR, 0x00);
-    delay_loop(20000);
+    delay_loop(500000);
     cr_a = ninb(io + R_CR);
 
     noutb(io + R_CONFIG1, 0x00);
@@ -364,7 +392,16 @@ u32 net_dbg_tsd(void) { return last_tsd; }
 u32 net_dbg_rx(void) { return rx_count; }
 u32 net_dbg_cbr(void) { return last_cbr; }
 u32 net_dbg_cr(void) { return ninb(io + R_CR); }
-u32 net_dbg_rxst(void) { return (erd(E_RDH) << 8) | (u32)(e_rx[0].status); }
+u32 net_dbg_raw(u32 i) { return (u32)((u8 *)e_rxp)[i]; }
+u32 net_dbg_cmd(void) { return pci_cfg(e_dev, 0x04); }
+u32 net_dbg_rdbal(void) { return erd(E_RDBAL); }
+u32 net_dbg_rxaddr(void) { return (u32)e_rx; }
+u32 net_dbg_rxpadr(void) { return (u32)e_rxp; }
+u32 net_dbg_rdlen(void) { return erd(E_RDLEN); }
+u32 net_dbg_rctl(void) { return erd(E_RCTL); }
+u32 net_dbg_rdh(void) { return erd(E_RDH); }
+u32 net_dbg_rdt(void) { return erd(E_RDT); }
+u32 net_dbg_rxst(void) { return (erd(E_RDH) << 8) | (u32)(e_rxp[0].status); }
 u32 net_dbg_tx(void) { return e_tx_ok; }
 u32 net_dbg_txlast(void) { return e_tx_last; }
 u32 net_dbg_cr0(void) { return cr_before; }
@@ -440,6 +477,63 @@ static void wr16(u8 *p, u16 v)
     p[1] = (u8)(v >> 8);
 }
 
+
+static u16 ip_sum(const u8 *p, int n)
+{
+    u32 sum = 0;
+    int i;
+    for (i = 0; i + 1 < n; i += 2)
+        sum += (u32)((p[i] << 8) | p[i + 1]);
+    if (n & 1)
+        sum += (u32)p[n - 1] << 8;
+    while (sum >> 16)
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    return (u16)~sum;
+}
+
+/* Отправляет UDP на 10.0.2.2:9 broadcast-кадром и ждёт любой входящий. */
+int net_rx_probe(void)
+{
+    u8 f[64];
+    u32 i;
+
+    if (!ready)
+        return 0;
+    for (i = 0; i < 64; i++)
+        f[i] = 0;
+    for (i = 0; i < 6; i++)
+        f[i] = 0xFF;
+    for (i = 0; i < 6; i++)
+        f[6 + i] = mac[i];
+    f[12] = 0x08; f[13] = 0x00;
+    /* IPv4 */
+    f[14] = 0x45;
+    f[16] = 0x00; f[17] = 32;          /* total = 20 + 8 + 4 */
+    f[18] = 0x12; f[19] = 0x34;
+    f[22] = 64;                        /* TTL */
+    f[23] = 17;                        /* UDP */
+    f[26] = 10; f[27] = 0; f[28] = 2; f[29] = 15;
+    f[30] = 10; f[31] = 0; f[32] = 2; f[33] = 2;
+    {
+        u16 c = ip_sum(f + 14, 20);
+        f[24] = (u8)(c >> 8);
+        f[25] = (u8)c;
+    }
+    /* UDP */
+    f[34] = 0x04; f[35] = 0xD2;        /* 1234 */
+    f[36] = 0x00; f[37] = 0x09;        /* 9 */
+    f[38] = 0x00; f[39] = 12;
+    f[40] = 0; f[41] = 0;
+    f[42] = 'K'; f[43] = 'O';
+
+    net_send_frame(f, 44);
+    for (i = 0; i < 100000; i++) {
+        while (net_poll_rx())
+            return 1;
+    }
+    return 0;
+}
+
 int net_arp_probe(u32 ip, u32 wa_ms)
 {
     u8 f[64];
@@ -448,6 +542,10 @@ int net_arp_probe(u32 ip, u32 wa_ms)
 
     if (!net_init())
         return 0;
+    if (!e_rtl) {
+        u32 c = pci_cfg(e_dev, 0x04);
+        pci_cmd_w(e_dev, (u16)(c | 0x06));
+    }
     arp_reply = 0;
 
     for (i = 0; i < 6; i++)
@@ -473,6 +571,12 @@ int net_arp_probe(u32 ip, u32 wa_ms)
     f[40] = (u8)(target >> 8);
     f[41] = (u8)target;
 
+    if (!e_rtl) {
+        net_trace("pre send: RCTL=");
+        net_trace_u32(erd(E_RCTL));
+        net_trace("CMD=");
+        net_trace_u32(pci_cfg(e_dev, 0x04));
+    }
     if (!net_send_frame(f, 42))
         return 0;
 

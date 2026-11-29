@@ -1417,7 +1417,26 @@ static void cmd_net(void)
     puts("Шлюз 10.0.2.2: ");
     ok = net_arp_probe(NET_IP(10, 0, 2, 2), 1500);
     puts(ok ? "ARP ответил\n" : "нет ответа\n");
-    puts("rx=0x");
+    puts("ring:");
+    {
+        u32 bi;
+        for (bi = 0; bi < 16; bi++) {
+            putc(' ');
+            putu(net_dbg_raw(bi));
+        }
+    }
+    putc('\n');
+    puts("cmd=0x"); putu(net_dbg_cmd());
+    puts(" e_rx=0x"); putu(net_dbg_rxaddr());
+    puts(" e_rxp=0x"); putu(net_dbg_rxpadr());
+    puts(" rdbal=0x"); putu(net_dbg_rdbal());
+    puts(" rdlen="); putu(net_dbg_rdlen());
+    puts(" rctl=0x"); putu(net_dbg_rctl());
+    puts(" rdh="); putu(net_dbg_rdh());
+    puts(" rdt="); putu(net_dbg_rdt());
+    puts("\nrxprobe=");
+    putu((u32)net_rx_probe());
+    puts(" rx=0x");
     putu(net_dbg_rxst());
     puts(" tx ok=");
     putu(net_dbg_tx());

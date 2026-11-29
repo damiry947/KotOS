@@ -15,6 +15,7 @@ const char *net_driver_name(void);
 
 /* Шлёт ARP-запрос и ждёт ответ; wa_ms — сколько ждать. 1 — ответ получен. */
 int net_arp_probe(u32 ip, u32 wa_ms);
+int net_rx_probe(void);
 
 /* Сырой кадр: 1 — отправлен. */
 int net_send_frame(const u8 *frame, u32 len);
@@ -25,6 +26,15 @@ u32 net_dbg_tsd(void);
 u32 net_dbg_rx(void);
 u32 net_dbg_cbr(void);
 u32 net_dbg_cr(void);
+u32 net_dbg_raw(u32 i);
+u32 net_dbg_cmd(void);
+u32 net_dbg_rdbal(void);
+u32 net_dbg_rxaddr(void);
+u32 net_dbg_rxpadr(void);
+u32 net_dbg_rdlen(void);
+u32 net_dbg_rctl(void);
+u32 net_dbg_rdh(void);
+u32 net_dbg_rdt(void);
 u32 net_dbg_rxst(void);
 u32 net_dbg_tx(void);
 u32 net_dbg_txlast(void);
