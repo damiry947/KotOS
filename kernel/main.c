@@ -1,6 +1,7 @@
 #include "types.h"
 #include "ata.h"
 #include "fat32.h"
+#include "net.h"
 
 static u8 cp866_of(u32 cp);
 static int fb_console_active;
@@ -1173,7 +1174,7 @@ static const char *const known_cmds[] = {
     "hostname", "me", "id", "ok", "true", "nope", "false", "mem",
     "free", "sysinfo", "uname", "who", "whoami", "history", "which",
     "sleep", "user", "userspace", "exit", "poweroff",
-    "disk", "memmap", "tz", "timezone", "fat", "fls", "fcat", "fput", 0
+    "disk", "memmap", "tz", "timezone", "fat", "fls", "fcat", "fput", "net", 0
 };
 
 static void cmd_which(const char *name)
@@ -1378,6 +1379,41 @@ static void put_hex2(u8 v)
     static const char hx[] = "0123456789abcdef";
     putc(hx[v >> 4]);
     putc(hx[v & 15]);
+}
+
+
+static void cmd_net(void)
+{
+    u8 m[6];
+    int i, ok;
+    if (!net_init()) {
+        puts("Сеть: нет\n");
+        puts("Адаптер не найден (RTL8139)\n");
+        return;
+    }
+    puts("Сеть: ");
+    puts(net_driver_name());
+    putc('\n');
+    net_mac(m);
+    puts("MAC: ");
+    for (i = 0; i < 6; i++) {
+        put_hex2(m[i]);
+        if (i < 5) putc(':');
+    }
+    putc('\n');
+    puts("IP:  10.0.2.15 (static)\n");
+    puts("Шлюз 10.0.2.2: ");
+    ok = net_arp_probe(NET_IP(10, 0, 2, 2), 1500);
+    puts(ok ? "ARP ответил\n" : "нет ответа\n");
+    puts("debug: TSD=");
+    putu(net_dbg_tsd());
+    puts(" CBR=");
+    putu(net_dbg_cbr());
+    puts(" RX=");
+    putu(net_dbg_rx());
+    puts(" CR=");
+    putu(net_dbg_cr());
+    putc('\n');
 }
 
 static void cmd_disk(void)
@@ -1749,6 +1785,7 @@ static void run_command(const char *cmd)
         puts("Установка: install <gui|list>\n");
         puts("Диск/память: disk, memmap\n");
         puts("FAT32: fat, fls, fcat, fput\n");
+        puts("Сеть: net\n");
     } else if (streq(verb, "about")) {
         puts("KotOS — реальная ОС с собственным ядром, без Linux.\n");
     } else if (streq(verb, "os")) {
@@ -1985,6 +2022,8 @@ static void run_command(const char *cmd)
         cmd_fcat(arg);
     } else if (streq(verb, "fput")) {
         cmd_fput(arg);
+    } else if (streq(verb, "net")) {
+        cmd_net();
     } else if (streq(verb, "disk")) {
         cmd_disk();
     } else if (streq(verb, "memmap")) {
@@ -2350,6 +2389,8 @@ typedef struct {
     const char *title;
     int visible;
     int kind;
+    int minimized;
+    int maximized;
 } kotwin;
 
 static kotwin wins[APP_COUNT];
@@ -2481,16 +2522,21 @@ static void clip_reset(void)
     clip_y1 = (int)fb_h;
 }
 
+static void win_rect(int i, int *x, int *y, int *w, int *h);
+
 static int hit_window(int x, int y)
 {
     int k, i;
     for (k = APP_COUNT - 1; k >= 0; k--) {
         i = zorder[k];
-        if (!wins[i].visible)
+        if (!wins[i].visible || wins[i].minimized)
             continue;
-        if (x >= wins[i].x && x < wins[i].x + wins[i].w &&
-            y >= wins[i].y && y < wins[i].y + wins[i].h)
-            return i;
+        {
+            int wx, wy, ww, wh;
+            win_rect(i, &wx, &wy, &ww, &wh);
+            if (x >= wx && x < wx + ww && y >= wy && y < wy + wh)
+                return i;
+        }
     }
     return -1;
 }
@@ -2578,6 +2624,8 @@ static u32 draw_wrapped(u32 x, u32 y, u32 maxw, const char *s, u32 fg, u32 bg, u
     return y + lh;
 }
 
+#define TASKBAR_H 44
+
 static void draw_clock(void)
 {
     int h, m, s, ds;
@@ -2587,88 +2635,141 @@ static void draw_clock(void)
     t[0] = (char)('0' + h / 10); t[1] = (char)('0' + h % 10); t[2] = ':';
     t[3] = (char)('0' + m / 10); t[4] = (char)('0' + m % 10); t[5] = ':';
     t[6] = (char)('0' + s / 10); t[7] = (char)('0' + s % 10); t[8] = 0;
-    round_rect(fb_w - 104, 8, 94, 24, 0x16213A, 8);
-    draw_text(fb_w - 94, 12, t, UI_TEXT, 0x16213A);
+    draw_text(fb_w - 92, fb_h - 30, t, UI_TEXT, 0x0E1626);
 }
 
-static int dock_x0(void)
+static void win_rect(int i, int *x, int *y, int *w, int *h)
 {
-    int total = APP_COUNT * 108 + (APP_COUNT - 1) * 12 + 24;
-    return (int)fb_w / 2 - total / 2;
+    kotwin *k = &wins[i];
+    if (k->maximized) {
+        *x = 0; *y = 0;
+        *w = (int)fb_w;
+        *h = (int)fb_h - TASKBAR_H;
+    } else {
+        *x = k->x; *y = k->y;
+        *w = k->w; *h = k->h;
+    }
 }
 
-static int dock_y0(void)
+static const char *app_name(int i)
 {
-    return (int)fb_h - 76;
+    return i == APP_TERM ? "Терминал" :
+           i == APP_FILES ? "Файлы" :
+           i == APP_BROWSER ? "Браузер" : "Система";
 }
 
-static void draw_panel(void)
+static u32 app_color(int i)
 {
-    rect(0, 0, fb_w, 40, UI_PANEL);
-    rect(0, 40, fb_w, 1, UI_LINE);
-    round_rect(10, 8, 24, 24, UI_ACCENT, 8);
-    draw_text(18, 12, "K", 0x06121F, UI_ACCENT);
-    draw_text(44, 12, "KotOS 2.0", UI_TEXT, UI_PANEL);
-    round_rect(146, 8, 86, 24, start_open ? UI_ACCENT : 0x16213A, 8);
-    draw_text(158, 12, "Меню", start_open ? 0x06121F : UI_TEXT,
-              start_open ? UI_ACCENT : 0x16213A);
-    round_rect(fb_w - 190, 8, 78, 24, 0x16213A, 8);
-    draw_text(fb_w - 180, 12, "FAT32", UI_OK, 0x16213A);
+    return i == APP_TERM ? UI_ACCENT :
+           i == APP_FILES ? UI_OK :
+           i == APP_BROWSER ? UI_ACCENT2 : 0xF59E0B;
+}
+
+static void draw_taskbar(void)
+{
+    int i, x = 116;
+    rect(0, fb_h - TASKBAR_H, fb_w, TASKBAR_H, 0x0E1626);
+    rect(0, fb_h - TASKBAR_H, fb_w, 1, UI_LINE);
+    round_rect(8, fb_h - TASKBAR_H + 6, 96, 32, start_open ? UI_ACCENT : 0x16213A, 8);
+    round_rect(14, fb_h - TASKBAR_H + 12, 20, 20, UI_ACCENT, 6);
+    draw_text(20, fb_h - TASKBAR_H + 16, "K", 0x06121F, UI_ACCENT);
+    draw_text(42, fb_h - TASKBAR_H + 16, "Пуск",
+              start_open ? 0x06121F : UI_TEXT, start_open ? UI_ACCENT : 0x16213A);
+
+    for (i = 0; i < APP_COUNT; i++) {
+        u32 c;
+        if (!wins[i].visible)
+            continue;
+        c = (zorder[APP_COUNT - 1] == i && !wins[i].minimized) ? 0x1D2B47 : 0x141F35;
+        round_rect((u32)x, fb_h - TASKBAR_H + 8, 150, 28, c, 8);
+        round_rect((u32)(x + 8), fb_h - TASKBAR_H + 14, 16, 16, app_color(i), 5);
+        draw_text((u32)(x + 30), fb_h - TASKBAR_H + 14, app_name(i), UI_TEXT, c);
+        x += 158;
+    }
     draw_clock();
 }
 
-static void draw_dock(void)
+static void draw_desktop_icons(void)
 {
-    int i, x0 = dock_x0(), y = dock_y0();
-    int total = APP_COUNT * 108 + (APP_COUNT - 1) * 12 + 24;
-    round_rect((u32)x0, (u32)y, (u32)total, 64, 0x0B1322, 18);
+    int i;
     for (i = 0; i < APP_COUNT; i++) {
-        int bx = x0 + 12 + i * 120;
-        int active = wins[i].visible && zorder[APP_COUNT - 1] == i;
-        u32 bg = active ? 0x1D2B47 : 0x141F35;
-        round_rect((u32)bx, (u32)(y + 8), 108, 48, bg, 12);
-        if (i == APP_TERM)
-            round_rect((u32)(bx + 8), (u32)(y + 20), 24, 24, UI_ACCENT, 6);
-        else if (i == APP_FILES)
-            round_rect((u32)(bx + 8), (u32)(y + 20), 24, 24, UI_OK, 6);
-        else if (i == APP_BROWSER)
-            round_rect((u32)(bx + 8), (u32)(y + 20), 24, 24, UI_ACCENT2, 6);
-        else
-            round_rect((u32)(bx + 8), (u32)(y + 20), 24, 24, 0xF59E0B, 6);
-        draw_text((u32)(bx + 40), (u32)(y + 21),
-                  i == APP_TERM ? "Терминал" :
-                  i == APP_FILES ? "Файлы" :
-                  i == APP_BROWSER ? "Браузер" : "Система",
-                  UI_TEXT, bg);
+        int x = 26, y = 26 + i * 104;
+        round_rect((u32)x, (u32)y, 56, 56, 0x16213A, 14);
+        round_rect((u32)(x + 14), (u32)(y + 14), 28, 28, app_color(i), 8);
+        round_rect((u32)(x - 8), (u32)(y + 62), 72, 20, 0x0C1424, 6);
+        draw_text((u32)(x - 2), (u32)(y + 66), app_name(i), UI_TEXT, 0x0C1424);
     }
+}
+
+static int menu_height(void)
+{
+    return APP_COUNT * 48 + 86;
 }
 
 static void draw_start_menu(void)
 {
-    int i, y = 44;
-    int h = APP_COUNT * 46 + 16;
-    round_rect(10, (u32)y, 292, (u32)h, 0x0C1424, 14);
+    int i, h = menu_height();
+    int y = (int)fb_h - TASKBAR_H - h - 8;
+    round_rect(8, (u32)y, 300, (u32)h, 0x0C1424, 16);
+    draw_text(24, (u32)(y + 14), "KotOS 2.0", UI_ACCENT, 0x0C1424);
     for (i = 0; i < APP_COUNT; i++) {
-        int ry = y + 8 + i * 46;
-        draw_text(26, (u32)(ry + 10),
-                  i == APP_TERM ? "Терминал" :
-                  i == APP_FILES ? "Файлы" :
-                  i == APP_BROWSER ? "Браузер" : "О системе",
-                  UI_TEXT, 0x0C1424);
-        draw_text(26, (u32)(ry + 26),
+        int ry = y + 44 + i * 48;
+        round_rect(22, (u32)(ry + 8), 26, 26, app_color(i), 8);
+        draw_text(58, (u32)(ry + 6), app_name(i), UI_TEXT, 0x0C1424);
+        draw_text(58, (u32)(ry + 24),
                   i == APP_TERM ? "шелл и команды" :
                   i == APP_FILES ? "диск FAT32" :
                   i == APP_BROWSER ? "локальные страницы" : "версия 2.0",
                   UI_MUTED, 0x0C1424);
-        if (i == APP_TERM)
-            round_rect(280, (u32)(ry + 14), 10, 10, UI_ACCENT, 4);
-        else if (i == APP_FILES)
-            round_rect(280, (u32)(ry + 14), 10, 10, UI_OK, 4);
-        else if (i == APP_BROWSER)
-            round_rect(280, (u32)(ry + 14), 10, 10, UI_ACCENT2, 4);
-        else
-            round_rect(280, (u32)(ry + 14), 10, 10, 0xF59E0B, 4);
     }
+    rect(20, (u32)(y + h - 36), 276, 1, UI_LINE);
+    draw_text(24, (u32)(y + h - 26), "Перезагрузка", UI_MUTED, 0x0C1424);
+}
+
+static int start_btn_hit(int x, int y)
+{
+    return x >= 8 && x < 104 && y >= (int)fb_h - TASKBAR_H + 6 &&
+           y < (int)fb_h - TASKBAR_H + 38;
+}
+
+static int icon_hit(int x, int y)
+{
+    int i;
+    for (i = 0; i < APP_COUNT; i++) {
+        int ix = 26, iy = 26 + i * 104;
+        if (x >= ix - 8 && x < ix + 64 && y >= iy && y < iy + 86)
+            return i;
+    }
+    return -1;
+}
+
+static int task_hit(int x, int y)
+{
+    int i, tx = 116;
+    if (y < (int)fb_h - TASKBAR_H + 4 || y >= (int)fb_h - 4)
+        return -1;
+    for (i = 0; i < APP_COUNT; i++) {
+        if (!wins[i].visible)
+            continue;
+        if (x >= tx && x < tx + 150)
+            return i;
+        tx += 158;
+    }
+    return -1;
+}
+
+static int menu_hit(int x, int y)
+{
+    int i, h = menu_height();
+    int my = (int)fb_h - TASKBAR_H - h - 8;
+    if (x < 8 || x >= 308 || y < my || y >= my + h)
+        return -1;
+    if (y >= my + h - 40)
+        return APP_COUNT;
+    i = (y - (my + 44)) / 48;
+    if (y >= my + 44 && i >= 0 && i < APP_COUNT)
+        return i;
+    return -1;
 }
 
 static void files_refresh(void)
@@ -2841,35 +2942,52 @@ static void draw_min_btn(u32 x, u32 y, int active)
 
 static void draw_window(int i)
 {
-    kotwin *w = &wins[i];
-    int focused = (zorder[APP_COUNT - 1] == i) && !start_open;
+    kotwin *k = &wins[i];
+    int x, y, w, h, focused;
+    win_rect(i, &x, &y, &w, &h);
+    focused = (zorder[APP_COUNT - 1] == i) && !start_open && !k->minimized;
 
-    round_rect((u32)(w->x + 6), (u32)(w->y + 8), (u32)w->w, (u32)w->h, 0x05080F, 14);
-    round_rect((u32)w->x, (u32)w->y, (u32)w->w, (u32)w->h, UI_WIN, 14);
-    round_rect((u32)w->x, (u32)w->y, (u32)w->w, 42, UI_TITLE, 14);
-    rect((u32)w->x, (u32)(w->y + 28), (u32)w->w, 14, UI_TITLE);
-    rect((u32)w->x + 12, (u32)(w->y + 41), (u32)w->w - 24, 1,
+    round_rect((u32)(x + 6), (u32)(y + 8), (u32)w, (u32)h, 0x05080F, 14);
+    round_rect((u32)x, (u32)y, (u32)w, (u32)h, UI_WIN, 14);
+    round_rect((u32)x, (u32)y, (u32)w, 42, UI_TITLE, 14);
+    rect((u32)x, (u32)(y + 28), (u32)w, 14, UI_TITLE);
+    rect((u32)(x + 12), (u32)(y + 41), (u32)(w - 24), 1,
          focused ? UI_ACCENT : UI_LINE);
 
-    draw_text((u32)w->x + 16, (u32)w->y + 12, w->title, UI_TEXT, UI_TITLE);
-    draw_close_btn((u32)(w->x + w->w - 30), (u32)(w->y + 11));
-    draw_min_btn((u32)(w->x + w->w - 58), (u32)(w->y + 11), focused);
+    round_rect((u32)(x + 14), (u32)(y + 12), 18, 18, app_color(k->kind), 5);
+    draw_text((u32)(x + 40), (u32)(y + 13), k->title, UI_TEXT, UI_TITLE);
 
-    clip_x0 = w->x + 8;
-    clip_y0 = w->y + 44;
-    clip_x1 = w->x + w->w - 8;
-    clip_y1 = w->y + w->h - 8;
+    draw_close_btn((u32)(x + w - 30), (u32)(y + 11));
+    draw_min_btn((u32)(x + w - 58), (u32)(y + 11), focused);
+    round_rect((u32)(x + w - 86), (u32)(y + 12), 18, 18, focused ? 0x1D2B47 : 0x22304A, 5);
+    rect((u32)(x + w - 82), (u32)(y + 17), 10, 8, UI_WIN);
+    rect((u32)(x + w - 82), (u32)(y + 17), 10, 2, UI_TEXT);
 
-    if (w->kind == APP_TERM) {
+    clip_x0 = x + 8;
+    clip_y0 = y + 44;
+    clip_x1 = x + w - 8;
+    clip_y1 = y + h - 8;
+
+    if (k->kind == APP_TERM) {
+        con.ox = (u32)x + 10;
+        con.oy = (u32)y + 48;
         con_redraw();
-    } else if (w->kind == APP_FILES) {
+    } else if (k->kind == APP_FILES) {
         app_files(i);
-    } else if (w->kind == APP_BROWSER) {
+    } else if (k->kind == APP_BROWSER) {
         browser_draw(i);
     } else {
         app_about(i);
     }
     clip_reset();
+
+    if (!k->maximized) {
+        int g;
+        for (g = 0; g < 3; g++)
+            rect((u32)(x + w - 16 + g * 4), (u32)(y + h - 16), 3, 3, UI_MUTED);
+        for (g = 0; g < 3; g++)
+            rect((u32)(x + w - 16), (u32)(y + h - 16 + g * 4), 3, 3, UI_MUTED);
+    }
 }
 
 static void scene(void)
@@ -2883,13 +3001,13 @@ static void scene(void)
         for (x = 0; x < fb_w; x++)
             row[x] = c;
     }
+    draw_desktop_icons();
     for (k = 0; k < APP_COUNT; k++) {
         i = zorder[k];
-        if (wins[i].visible)
+        if (wins[i].visible && !wins[i].minimized)
             draw_window(i);
     }
-    draw_dock();
-    draw_panel();
+    draw_taskbar();
     if (start_open)
         draw_start_menu();
 }
@@ -2899,6 +3017,7 @@ static void open_app(int i)
     if (i < 0 || i >= APP_COUNT)
         return;
     wins[i].visible = 1;
+    wins[i].minimized = 0;
     focus(i);
     start_open = 0;
     if (i == APP_FILES) {
@@ -2911,29 +3030,6 @@ static void open_app(int i)
         con.ox = (u32)wins[i].x + 10;
         con.oy = (u32)wins[i].y + 48;
     }
-}
-
-static void dock_click(int x, int y)
-{
-    int i, x0 = dock_x0(), y0 = dock_y0();
-    if (y < y0 || y >= y0 + 64)
-        return;
-    for (i = 0; i < APP_COUNT; i++) {
-        int bx = x0 + 12 + i * 120;
-        if (x >= bx && x < bx + 108)
-            open_app(i);
-    }
-}
-
-static void start_click(int x, int y)
-{
-    int i;
-    if (x >= 10 && x < 302 && y >= 44 && y < 44 + APP_COUNT * 46 + 16) {
-        i = (y - 52) / 46;
-        if (i >= 0 && i < APP_COUNT)
-            open_app(i);
-    }
-    start_open = 0;
 }
 
 #define KEY_UP 0x1001
@@ -2981,20 +3077,26 @@ static void gui_open_anim(void)
 static void gui_run(void)
 {
     int dragging = -1, ddx = 0, ddy = 0, last = -1, c, drag_tick = 0, click_latch = 0;
+    int resizing = -1, rdx = 0, rdy = 0;
+    int i;
 
     gui_running = 1;
-    wins[APP_TERM].x = 90; wins[APP_TERM].y = 110;
+    wins[APP_TERM].x = 80; wins[APP_TERM].y = 70;
     wins[APP_TERM].w = 660; wins[APP_TERM].h = 430;
     wins[APP_TERM].title = "Терминал"; wins[APP_TERM].visible = 1; wins[APP_TERM].kind = APP_TERM;
-    wins[APP_FILES].x = 780; wins[APP_FILES].y = 100;
+    wins[APP_FILES].x = 780; wins[APP_FILES].y = 70;
     wins[APP_FILES].w = 230; wins[APP_FILES].h = 330;
     wins[APP_FILES].title = "Файлы"; wins[APP_FILES].visible = 0; wins[APP_FILES].kind = APP_FILES;
-    wins[APP_BROWSER].x = 250; wins[APP_BROWSER].y = 170;
-    wins[APP_BROWSER].w = 700; wins[APP_BROWSER].h = 450;
+    wins[APP_BROWSER].x = 240; wins[APP_BROWSER].y = 140;
+    wins[APP_BROWSER].w = 700; wins[APP_BROWSER].h = 460;
     wins[APP_BROWSER].title = "Браузер"; wins[APP_BROWSER].visible = 0; wins[APP_BROWSER].kind = APP_BROWSER;
-    wins[APP_ABOUT].x = 770; wins[APP_ABOUT].y = 430;
-    wins[APP_ABOUT].w = 240; wins[APP_ABOUT].h = 230;
+    wins[APP_ABOUT].x = 760; wins[APP_ABOUT].y = 430;
+    wins[APP_ABOUT].w = 250; wins[APP_ABOUT].h = 220;
     wins[APP_ABOUT].title = "О системе"; wins[APP_ABOUT].visible = 0; wins[APP_ABOUT].kind = APP_ABOUT;
+    for (i = 0; i < APP_COUNT; i++) {
+        wins[i].minimized = 0;
+        wins[i].maximized = 0;
+    }
 
     zorder[0] = APP_FILES;
     zorder[1] = APP_BROWSER;
@@ -3029,27 +3131,55 @@ static void gui_run(void)
                 if (!click_latch) {
                     click_latch = 1;
                     if (start_open) {
-                        start_click(mouse_x, mouse_y);
-                    } else if (mouse_y < 40) {
-                        if (mouse_x >= 146 && mouse_x < 232)
-                            start_open = !start_open;
-                    } else if (mouse_y >= dock_y0() && mouse_y < dock_y0() + 64) {
-                        dock_click(mouse_x, mouse_y);
+                        int h = menu_hit(mouse_x, mouse_y);
+                        if (h >= 0 && h < APP_COUNT)
+                            open_app(h);
+                        else if (h == APP_COUNT) {
+                            beep(440, 80);
+                            reboot();
+                        } else {
+                            start_open = 0;
+                        }
+                    } else if (start_btn_hit(mouse_x, mouse_y)) {
+                        start_open = 1;
+                    } else if (mouse_y >= (int)fb_h - TASKBAR_H) {
+                        int t = task_hit(mouse_x, mouse_y);
+                        if (t >= 0) {
+                            if (zorder[APP_COUNT - 1] == t && !wins[t].minimized)
+                                wins[t].minimized = 1;
+                            else {
+                                wins[t].minimized = 0;
+                                focus(t);
+                            }
+                        }
                     } else {
-                        int w = hit_window(mouse_x, mouse_y);
-                        if (w >= 0) {
-                            focus(w);
-                            if (mouse_x >= wins[w].x + wins[w].w - 62 &&
-                                mouse_x < wins[w].x + wins[w].w - 34 &&
-                                mouse_y < wins[w].y + 36) {
-                                wins[w].visible = 0;
-                            } else if (mouse_x >= wins[w].x + wins[w].w - 32 &&
-                                       mouse_y < wins[w].y + 36) {
-                                wins[w].visible = 0;
-                            } else if (mouse_y < wins[w].y + 42) {
-                                dragging = w;
-                                ddx = mouse_x - wins[w].x;
-                                ddy = mouse_y - wins[w].y;
+                        int ic = icon_hit(mouse_x, mouse_y);
+                        if (ic >= 0) {
+                            open_app(ic);
+                        } else {
+                            int w = hit_window(mouse_x, mouse_y);
+                            if (w >= 0) {
+                                int wx, wy, ww, wh;
+                                win_rect(w, &wx, &wy, &ww, &wh);
+                                focus(w);
+                                if (mouse_x >= wx + ww - 32 && mouse_y < wy + 36) {
+                                    wins[w].visible = 0;
+                                } else if (mouse_x >= wx + ww - 60 && mouse_x < wx + ww - 34 &&
+                                           mouse_y < wy + 36) {
+                                    wins[w].minimized = 1;
+                                } else if (mouse_x >= wx + ww - 88 && mouse_x < wx + ww - 62 &&
+                                           mouse_y < wy + 36) {
+                                    wins[w].maximized = !wins[w].maximized;
+                                } else if (!wins[w].maximized &&
+                                           mouse_x >= wx + ww - 20 && mouse_y >= wy + wh - 20) {
+                                    resizing = w;
+                                    rdx = wx + ww - mouse_x;
+                                    rdy = wy + wh - mouse_y;
+                                } else if (mouse_y < wy + 42 && !wins[w].maximized) {
+                                    dragging = w;
+                                    ddx = mouse_x - wins[w].x;
+                                    ddy = mouse_y - wins[w].y;
+                                }
                             }
                         }
                     }
@@ -3057,17 +3187,32 @@ static void gui_run(void)
                 } else if (dragging >= 0) {
                     wins[dragging].x = mouse_x - ddx;
                     wins[dragging].y = mouse_y - ddy;
+                    if (wins[dragging].x < 0) wins[dragging].x = 0;
+                    if (wins[dragging].y < 0) wins[dragging].y = 0;
+                    if (wins[dragging].x + wins[dragging].w > (int)fb_w)
+                        wins[dragging].x = (int)fb_w - wins[dragging].w;
+                    if (wins[dragging].y + wins[dragging].h > (int)fb_h - TASKBAR_H)
+                        wins[dragging].y = (int)fb_h - TASKBAR_H - wins[dragging].h;
                     if (dragging == APP_TERM) {
                         con.ox = (u32)wins[dragging].x + 10;
                         con.oy = (u32)wins[dragging].y + 48;
                     }
-                    if ((++drag_tick & 1) == 0)
-                        redraw = 1;
+                    drag_tick++;
+                    redraw = 1;
+                } else if (resizing >= 0) {
+                    int nw = mouse_x + rdx - wins[resizing].x;
+                    int nh = mouse_y + rdy - wins[resizing].y;
+                    if (nw < 320) nw = 320;
+                    if (nh < 200) nh = 200;
+                    wins[resizing].w = nw;
+                    wins[resizing].h = nh;
+                    redraw = 1;
                 }
             } else {
                 click_latch = 0;
-                if (dragging >= 0) {
+                if (dragging >= 0 || resizing >= 0) {
                     dragging = -1;
+                    resizing = -1;
                     redraw = 1;
                 }
             }
@@ -3079,10 +3224,16 @@ static void gui_run(void)
         c = kbd_poll();
         if (c >= 0) {
             int top = zorder[APP_COUNT - 1];
-            if (!wins[top].visible)
+            if (!wins[top].visible || wins[top].minimized)
                 top = -1;
-            if (c == 27)
-                break;
+            if (c == 27) {
+                if (start_open)
+                    start_open = 0;
+                else if (top == APP_TERM)
+                    break;
+                scene();
+                continue;
+            }
             if (top == APP_TERM) {
                 if (c == '\n') {
                     putc('\n');
@@ -3131,7 +3282,6 @@ static void gui_run(void)
     vga_clear();
     splash();
 }
-
 
 extern u32 mb_magic;
 extern u32 mb_info;

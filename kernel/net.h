@@ -1,0 +1,29 @@
+#ifndef KOTOS_NET_H
+#define KOTOS_NET_H
+
+#include "types.h"
+
+#define NET_IP(a, b, c, d) \
+    (((u32)(a) << 24) | ((u32)(b) << 16) | ((u32)(c) << 8) | (u32)(d))
+
+/* Инициализация NIC (RTL8139). 1 — устройство найдено. */
+int net_init(void);
+
+int net_link_up(void);
+void net_mac(u8 out[6]);
+const char *net_driver_name(void);
+
+/* Шлёт ARP-запрос и ждёт ответ; wa_ms — сколько ждать. 1 — ответ получен. */
+int net_arp_probe(u32 ip, u32 wa_ms);
+
+/* Сырой кадр: 1 — отправлен. */
+int net_send_frame(const u8 *frame, u32 len);
+
+/* Разобрать один принятый кадр. Вызывать в цикле, пока 1. */
+int net_poll_rx(void);
+u32 net_dbg_tsd(void);
+u32 net_dbg_rx(void);
+u32 net_dbg_cbr(void);
+u32 net_dbg_cr(void);
+
+#endif
