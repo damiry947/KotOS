@@ -2862,6 +2862,16 @@ static u32 draw_wrapped(u32 x, u32 y, u32 maxw, const char *s, u32 fg, u32 bg, u
     return y + lh;
 }
 
+static u32 text_w8(const char *s, u32 sc)
+{
+    u32 n = 0;
+    while (*s) {
+        utf8_cp(&s);
+        n += 8 * sc;
+    }
+    return n;
+}
+
 #define TASKBAR_H 44
 
 static void draw_clock(void)
@@ -2908,6 +2918,7 @@ static u32 app_color(int i)
 static void draw_taskbar(void)
 {
     int i, x = 116;
+    clip_reset();
     rect(0, fb_h - TASKBAR_H, fb_w, TASKBAR_H, 0x0E1626);
     rect(0, fb_h - TASKBAR_H, fb_w, 1, UI_LINE);
     round_rect(8, fb_h - TASKBAR_H + 6, 96, 32, start_open ? UI_ACCENT : 0x16213A, 8);
@@ -2918,12 +2929,17 @@ static void draw_taskbar(void)
 
     for (i = 0; i < APP_COUNT; i++) {
         u32 c;
-        if (!wins[i].visible)
-            continue;
-        c = (zorder[APP_COUNT - 1] == i && !wins[i].minimized) ? 0x1D2B47 : 0x141F35;
-        round_rect((u32)x, fb_h - TASKBAR_H + 8, 150, 28, c, 8);
+        int active = wins[i].visible && (zorder[APP_COUNT - 1] == i) && !wins[i].minimized;
+        int hover = mouse_x >= x && mouse_x < x + 150 &&
+                    mouse_y >= (int)(fb_h - TASKBAR_H + 6) &&
+                    mouse_y < (int)(fb_h - TASKBAR_H + 38);
+        c = active ? 0x1D2B47 : hover ? 0x1A2740 : 0x121C30;
+        round_rect((u32)x, fb_h - TASKBAR_H + 6, 150, 32, c, 8);
         round_rect((u32)(x + 8), fb_h - TASKBAR_H + 14, 16, 16, app_color(i), 5);
-        draw_text((u32)(x + 30), fb_h - TASKBAR_H + 14, app_name(i), UI_TEXT, c);
+        draw_text((u32)(x + 30), fb_h - TASKBAR_H + 14, app_name(i),
+                  active ? UI_TEXT : 0x9FB0C9, c);
+        if (wins[i].visible)
+            rect((u32)(x + 12), fb_h - 3, 126, 2, UI_ACCENT);
         x += 158;
     }
     draw_clock();
@@ -2933,11 +2949,21 @@ static void draw_desktop_icons(void)
 {
     int i;
     for (i = 0; i < APP_COUNT; i++) {
-        int x = 26, y = 26 + i * 104;
-        round_rect((u32)x, (u32)y, 56, 56, 0x16213A, 14);
+        int x = 26, y = 26 + i * 104, tw;
+        const char *nm = app_name(i);
+        int hov = mouse_x >= x - 8 && mouse_x < x + 64 && mouse_y >= y && mouse_y < y + 86;
+        tw = (int)text_w8(nm, 1);
+        if (tw > 84)
+            tw = 84;
+        round_rect((u32)(x - 2), (u32)(y - 2), 60, 60, hov ? 0x1E2C48 : 0x16213A, 14);
         round_rect((u32)(x + 14), (u32)(y + 14), 28, 28, app_color(i), 8);
-        round_rect((u32)(x - 8), (u32)(y + 62), 72, 20, 0x0C1424, 6);
-        draw_text((u32)(x - 2), (u32)(y + 66), app_name(i), UI_TEXT, 0x0C1424);
+        {
+            int lw = tw + 12;
+            if (lw < 56)
+                lw = 56;
+            round_rect((u32)(x + 28 - lw / 2), (u32)(y + 62), (u32)lw, 20, 0x0C1424, 6);
+            draw_text((u32)(x + 28 - tw / 2), (u32)(y + 66), nm, UI_TEXT, 0x0C1424);
+        }
     }
 }
 
@@ -2950,6 +2976,7 @@ static void draw_start_menu(void)
 {
     int i, h = menu_height();
     int y = (int)fb_h - TASKBAR_H - h - 8;
+    clip_reset();
     round_rect(8, (u32)y, 300, (u32)h, 0x0C1424, 16);
     draw_text(24, (u32)(y + 14), "KotOS 2.1", UI_ACCENT, 0x0C1424);
     for (i = 0; i < APP_COUNT; i++) {
@@ -2994,8 +3021,6 @@ static int task_hit(int x, int y)
     if (y < (int)fb_h - TASKBAR_H + 4 || y >= (int)fb_h - 4)
         return -1;
     for (i = 0; i < APP_COUNT; i++) {
-        if (!wins[i].visible)
-            continue;
         if (x >= tx && x < tx + 150)
             return i;
         tx += 158;
@@ -3612,12 +3637,11 @@ static void gui_run(void)
                     } else if (mouse_y >= (int)fb_h - TASKBAR_H) {
                         int t = task_hit(mouse_x, mouse_y);
                         if (t >= 0) {
-                            if (zorder[APP_COUNT - 1] == t && !wins[t].minimized)
+                            if (wins[t].visible && zorder[APP_COUNT - 1] == t &&
+                                !wins[t].minimized)
                                 wins[t].minimized = 1;
-                            else {
-                                wins[t].minimized = 0;
-                                focus(t);
-                            }
+                            else
+                                open_app(t);
                         }
                     } else {
                         int ic = icon_hit(mouse_x, mouse_y);
