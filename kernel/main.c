@@ -2648,7 +2648,7 @@ static int term_len;
 static int mouse_x = 512, mouse_y = 384;
 static int mouse_dx, mouse_dy, mouse_buttons, mouse_cycle;
 static u8 mouse_pkt[3];
-static u32 cur_bg[19][12];
+static u32 cur_bg[20][13];
 static int cur_saved;
 
 static u32 px_get(u32 x, u32 y)
@@ -2661,8 +2661,8 @@ static u32 px_get(u32 x, u32 y)
 static void cursor_draw(void)
 {
     int j, i;
-    for (j = 0; j < 19; j++)
-        for (i = 0; i < 12; i++)
+    for (j = 0; j < 20; j++)
+        for (i = 0; i < 13; i++)
             cur_bg[j][i] = px_get((u32)(mouse_x + i - 1), (u32)(mouse_y + j - 1));
     for (j = 0; j < 19; j++)
         for (i = 0; i < 12; i++) {
@@ -2679,8 +2679,8 @@ static void cursor_erase(void)
     int j, i;
     if (!cur_saved)
         return;
-    for (j = 0; j < 19; j++)
-        for (i = 0; i < 12; i++)
+    for (j = 0; j < 20; j++)
+        for (i = 0; i < 13; i++)
             px((u32)(mouse_x + i - 1), (u32)(mouse_y + j - 1), cur_bg[j][i]);
     cur_saved = 0;
 }
@@ -3113,6 +3113,113 @@ static const char *browser_start_page =
     "## Подсказка\n"
     "Открой Файлы и нажми Enter на текстовом файле — он откроется здесь.\n";
 
+
+static int html_tag_is(const char *t, u32 n, const char *name)
+{
+    u32 i;
+    for (i = 0; name[i]; i++)
+        if (i >= n || (t[i] | 32) != name[i])
+            return 0;
+    return i == n;
+}
+
+static void html_put(char *dst, u32 cap, u32 *l, char ch)
+{
+    if (*l + 1 < cap)
+        dst[(*l)++] = ch;
+}
+
+static void html_nl(char *dst, u32 cap, u32 *l)
+{
+    if (*l && dst[*l - 1] != '\n')
+        html_put(dst, cap, l, '\n');
+}
+
+static void html_to_text(const char *src, u32 n, char *dst, u32 cap)
+{
+    u32 i = 0, l = 0;
+    int skip = 0, block = 0;
+    while (i < n) {
+        if (src[i] == '<') {
+            u32 j = i + 1, tn = 0;
+            char name[12];
+            int closing = 0;
+            if (j < n && src[j] == '/') { closing = 1; j++; }
+            while (j < n && src[j] != '>' && tn < 11 &&
+                   src[j] != ' ' && src[j] != '\n' && src[j] != '\r') {
+                char ch = src[j++];
+                name[tn++] = (ch >= 'A' && ch <= 'Z') ? (char)(ch + 32) : ch;
+            }
+            while (j < n && src[j] != '>')
+                j++;
+            i = (j < n) ? j + 1 : n;
+            if (html_tag_is(name, tn, "head") || html_tag_is(name, tn, "script") ||
+                html_tag_is(name, tn, "style")) {
+                skip = closing ? 0 : 1;
+                continue;
+            }
+            if (skip)
+                continue;
+            if (html_tag_is(name, tn, "h1") || html_tag_is(name, tn, "h2") ||
+                html_tag_is(name, tn, "h3") || html_tag_is(name, tn, "h4")) {
+                html_nl(dst, cap, &l);
+                html_put(dst, cap, &l, '#');
+                if (!closing && l > 0 && (name[1] == '1' || name[1] == '2'))
+                    html_put(dst, cap, &l, '#');
+                html_put(dst, cap, &l, ' ');
+                block = 1;
+                continue;
+            }
+            if (html_tag_is(name, tn, "p") || html_tag_is(name, tn, "div") ||
+                html_tag_is(name, tn, "br") || html_tag_is(name, tn, "tr") ||
+                html_tag_is(name, tn, "title")) {
+                html_nl(dst, cap, &l);
+                block = 1;
+                continue;
+            }
+            if (html_tag_is(name, tn, "li")) {
+                html_nl(dst, cap, &l);
+                if (!closing) {
+                    html_put(dst, cap, &l, '-');
+                    html_put(dst, cap, &l, ' ');
+                }
+                block = 1;
+                continue;
+            }
+            continue;
+        }
+        if (skip) { i++; continue; }
+        if (src[i] == '&') {
+            if (i + 4 < n && src[i + 1] == 'a' && src[i + 2] == 'm' && src[i + 3] == 'p') {
+                html_put(dst, cap, &l, '&'); i += 5; continue;
+            }
+            if (i + 3 < n && src[i + 1] == 'l' && src[i + 2] == 't') {
+                html_put(dst, cap, &l, '<'); i += 4; continue;
+            }
+            if (i + 3 < n && src[i + 1] == 'g' && src[i + 2] == 't') {
+                html_put(dst, cap, &l, '>'); i += 4; continue;
+            }
+            if (i + 5 < n && src[i + 1] == 'n' && src[i + 2] == 'b') {
+                html_put(dst, cap, &l, ' '); i += 6; continue;
+            }
+            i++;
+            continue;
+        }
+        if (src[i] == '\r' || src[i] == '\n' || src[i] == '\t' || src[i] == ' ') {
+            if (l && dst[l - 1] != ' ' && dst[l - 1] != '\n') {
+                html_put(dst, cap, &l, ' ');
+                block = 0;
+            } else if (!l && block == 0) {
+                block = 0;
+            }
+            i++;
+            continue;
+        }
+        html_put(dst, cap, &l, src[i++]);
+    }
+    dst[l] = 0;
+}
+
 static void browser_fetch(void)
 {
     static u8 raw[2048];
@@ -3144,15 +3251,17 @@ static void browser_fetch(void)
         str_copy(bpage, "# Ответ без тела\n", sizeof bpage);
         return;
     }
-    str_copy(bpage, "# 10.0.2.2:8000\n\n", sizeof bpage);
-    l = 0;
-    while (bpage[l])
-        l++;
-    for (i = k; i < n && l < sizeof bpage - 1; i++) {
-        if (raw[i] != '\r')
-            bpage[l++] = (char)raw[i];
+    {
+        char tmp[4096];
+        html_to_text((const char *)raw + k, n - k, tmp, sizeof tmp);
+        str_copy(bpage, "# 10.0.2.2:8000\n\n", sizeof bpage);
+        l = 0;
+        while (bpage[l])
+            l++;
+        for (i = 0; tmp[i] && l < sizeof bpage - 1; i++)
+            bpage[l++] = tmp[i];
+        bpage[l] = 0;
     }
-    bpage[l] = 0;
 }
 
 static void browser_load(const char *path)
@@ -3552,6 +3661,7 @@ static void scene(void)
     draw_taskbar();
     if (start_open)
         draw_start_menu();
+    cur_saved = 0;
 }
 
 static void open_app(int i)
@@ -3663,6 +3773,7 @@ static void gui_run(void)
     beep(660, 50);
     beep(880, 60);
     gui_open_anim();
+    focus(APP_TERM);
     prompt();
     scene();
     cursor_draw();
