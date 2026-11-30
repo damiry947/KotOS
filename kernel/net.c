@@ -83,6 +83,7 @@ static u32 dhcp_seen[8];
 static u32 dhcp_o0, dhcp_o1, dhcp_o2, dhcp_o3;
 static u32 dhcp_off, dhcp_hdr4;
 static u32 dhcp_yiaddr, dhcp_mask, dhcp_gw;
+static u32 dc1, dc2, dc3, dc4, dc_n;
 
 static u8 rxbuf[8192 + 16] __attribute__((aligned(16)));
 static u8 txbuf[2048] __attribute__((aligned(16)));
@@ -830,70 +831,53 @@ static int udp_send(u32 dst, const u8 *dmac, u16 sport, u16 dport,
     return net_send_frame(f, 42 + len);
 }
 
-static void dhcp_input(const u8 *d, u32 n)
+static void dhcp_input(const u8 *src, u32 n)
 {
-    u32 i, xid;
+    static u8 b[700];
+    u32 i, j, xid;
     u8 type = 0;
 
-    if (n < 240 || d[0] != 2)
+    dc1++;
+    dc_n = n;
+    if (n > sizeof b)
+        n = sizeof b;
+    for (j = 0; j < n; j++)
+        b[j] = src[j];
+
+    if (n < 240 || b[0] != 2)
         return;
-    xid = ((u32)d[4] << 24) | ((u32)d[5] << 16) | ((u32)d[6] << 8) | d[7];
+    dc2++;
+    xid = ((u32)b[4] << 24) | ((u32)b[5] << 16) | ((u32)b[6] << 8) | b[7];
     if (xid != dhcp_xid)
         return;
-    n_dhcp_hdr++;
-    dhcp_len = n;
-    dhcp_op = d[0];
-    if (n > 239)
-        dhcp_ck = ((u32)d[236] << 24) | ((u32)d[237] << 16) |
-                  ((u32)d[238] << 8) | d[239];
-    if (!(d[236] == 63 && d[237] == 130 && d[238] == 83 && d[239] == 99))
+    dc3++;
+    if (!(b[236] == 0x63 && b[237] == 130 && b[238] == 83 && b[239] == 0x63))
         return;
-    dhcp_yiaddr = ((u32)d[16] << 24) | ((u32)d[17] << 16) |
-                  ((u32)d[18] << 8) | d[19];
-    dhcp_o0 = ((u32)d[240] << 24) | ((u32)d[241] << 16) |
-              ((u32)d[242] << 8) | d[243];
-    dhcp_o1 = ((u32)d[244] << 24) | ((u32)d[245] << 16) |
-              ((u32)d[246] << 8) | d[247];
-    dhcp_o2 = ((u32)d[248] << 24) | ((u32)d[249] << 16) |
-              ((u32)d[250] << 8) | d[251];
-    dhcp_o3 = ((u32)d[252] << 24) | ((u32)d[253] << 16) |
-              ((u32)d[254] << 8) | d[255];
-    dhcp_hdr4 = ((u32)d[0] << 24) | ((u32)d[1] << 16) |
-                ((u32)d[2] << 8) | d[3];
-    dhcp_off = 0;
-    {
-        u32 j;
-        for (j = 0; j + 2 < n; j++) {
-            if (d[j] == 0x35 && d[j + 1] == 1 && d[j + 2] >= 1 && d[j + 2] <= 8) {
-                dhcp_off = j;
-                break;
-            }
-        }
-    }
+
+    dc4++;
+    dhcp_yiaddr = ((u32)b[16] << 24) | ((u32)b[17] << 16) |
+                  ((u32)b[18] << 8) | b[19];
+
     i = 240;
-    while (i < n) {
-        u8 opt = d[i];
+    while (i + 1 < n) {
+        u8 opt = b[i];
         u8 ol;
         if (opt == 255)
             break;
         if (opt == 0) { i++; continue; }
-        if (i + 1 >= n)
-            break;
-        ol = d[i + 1];
+        ol = b[i + 1];
         if (i + 2 + ol > n)
             break;
         if (opt == 53 && ol == 1)
-            type = d[i + 2];
+            type = b[i + 2];
         else if (opt == 1 && ol == 4)
-            dhcp_mask = ((u32)d[i + 2] << 24) | ((u32)d[i + 3] << 16) |
-                        ((u32)d[i + 4] << 8) | d[i + 5];
+            dhcp_mask = ((u32)b[i + 2] << 24) | ((u32)b[i + 3] << 16) |
+                        ((u32)b[i + 4] << 8) | b[i + 5];
         else if (opt == 3 && ol >= 4)
-            dhcp_gw = ((u32)d[i + 2] << 24) | ((u32)d[i + 3] << 16) |
-                      ((u32)d[i + 4] << 8) | d[i + 5];
-        i = (u32)(i + 2 + ol);
+            dhcp_gw = ((u32)b[i + 2] << 24) | ((u32)b[i + 3] << 16) |
+                      ((u32)b[i + 4] << 8) | b[i + 5];
+        i = i + 2 + ol;
     }
-    if (type && type < 8)
-        dhcp_seen[type]++;
     if (type)
         dhcp_type = (int)type;
 }
@@ -932,7 +916,7 @@ static u32 dhcp_build(u8 *b, u8 msgtype, u32 req_ip, int with_req)
     b[10] = 0x80; b[11] = 0x00;
     for (i = 0; i < 6; i++)
         b[28 + i] = mac[i];
-    b[236] = 63; b[237] = 130; b[238] = 83; b[239] = 99;
+    b[236] = 0x63; b[237] = 130; b[238] = 83; b[239] = 0x63;
     i = 240;
     b[i++] = 53; b[i++] = 1; b[i++] = msgtype;
     if (with_req) {
@@ -1010,6 +994,11 @@ u32 net_dhcp_dbg(int i)
     if (i == 13) return dhcp_o3;
     if (i == 14) return dhcp_off;
     if (i == 15) return dhcp_hdr4;
+    if (i == 20) return dc1;
+    if (i == 21) return dc2;
+    if (i == 22) return dc3;
+    if (i == 23) return dc4;
+    if (i == 24) return dc_n;
     return 0;
 }
 
