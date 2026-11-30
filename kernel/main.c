@@ -2925,8 +2925,53 @@ static const char *browser_start_page =
     "- файлы на FAT32\n"
     "- свой движок страниц\n"
     "\n"
+    "## Сеть\n"
+    "Нажми R — загрузить http://10.0.2.2:8000/\n"
+    "\n"
     "## Подсказка\n"
     "Открой Файлы и нажми Enter на текстовом файле — он откроется здесь.\n";
+
+static void browser_fetch(void)
+{
+    static u8 raw[2048];
+    u32 n, i, k = 0, l;
+
+    str_copy(bpage, "# Сеть\n\nПодключение к 10.0.2.2:8000...\n", sizeof bpage);
+    if (!net_init()) {
+        str_copy(bpage, "# Нет сети\n\nАдаптер не найден.\n", sizeof bpage);
+        return;
+    }
+    if (!net_arp_probe(NET_IP(10, 0, 2, 2), 1500)) {
+        str_copy(bpage, "# Нет сети\n\nARP не ответил.\n", sizeof bpage);
+        return;
+    }
+    n = net_http_get(NET_IP(10, 0, 2, 2), 8000, "/", raw, (u32)sizeof raw - 1);
+    if (!n) {
+        str_copy(bpage, "# Нет ответа\n\nHTTP-сервер молчит.\n", sizeof bpage);
+        return;
+    }
+    raw[n] = 0;
+    for (i = 0; i + 3 < n; i++) {
+        if (raw[i] == '\r' && raw[i + 1] == '\n' &&
+            raw[i + 2] == '\r' && raw[i + 3] == '\n') {
+            k = i + 4;
+            break;
+        }
+    }
+    if (!k) {
+        str_copy(bpage, "# Ответ без тела\n", sizeof bpage);
+        return;
+    }
+    str_copy(bpage, "# 10.0.2.2:8000\n\n", sizeof bpage);
+    l = 0;
+    while (bpage[l])
+        l++;
+    for (i = k; i < n && l < sizeof bpage - 1; i++) {
+        if (raw[i] != '\r')
+            bpage[l++] = (char)raw[i];
+    }
+    bpage[l] = 0;
+}
 
 static void browser_load(const char *path)
 {
@@ -3355,6 +3400,10 @@ static void gui_run(void)
                     bscroll -= 24;
                 else if (c == KEY_DOWN)
                     bscroll += 24;
+                else if (c == 'r' || c == 'R') {
+                    browser_fetch();
+                    bscroll = 0;
+                }
             }
             scene();
         }
