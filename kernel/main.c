@@ -210,6 +210,7 @@ static u8 cp866_of(u32 cp)
 }
 
 static void splash(void);
+static void browser_fetch(void);
 static void run_user(void);
 static int gfx_init(void);
 static void gui_run(void);
@@ -1382,15 +1383,26 @@ static void put_hex2(u8 v)
 }
 
 
+static int net_verbose;
+
 void net_trace(const char *s)
 {
-    puts(s);
+    if (net_verbose)
+        puts(s);
 }
 
 void net_trace_u32(u32 v)
 {
+    if (!net_verbose)
+        return;
     putu(v);
     putc('\n');
+}
+
+static void cmd_netdebug(void)
+{
+    net_verbose = !net_verbose;
+    puts(net_verbose ? "netdebug: вкл\n" : "netdebug: выкл\n");
 }
 
 static void cmd_net(void)
@@ -1466,6 +1478,21 @@ static void cmd_net(void)
     putu(net_dbg_cra());
     puts(" crB=");
     putu(net_dbg_crb());
+    putc('\n');
+}
+
+static char bpage[4096];
+
+static void cmd_bpage(void)
+{
+    u32 i;
+
+    browser_fetch();
+    puts("bpage: ");
+    for (i = 0; i < 300 && bpage[i]; i++) {
+        if (bpage[i] != '\r')
+            putc(bpage[i]);
+    }
     putc('\n');
 }
 
@@ -2115,6 +2142,10 @@ static void run_command(const char *cmd)
         cmd_net();
     } else if (streq(verb, "wget")) {
         cmd_wget();
+    } else if (streq(verb, "bpage")) {
+        cmd_bpage();
+    } else if (streq(verb, "netdebug")) {
+        cmd_netdebug();
     } else if (streq(verb, "disk")) {
         cmd_disk();
     } else if (streq(verb, "memmap")) {
@@ -2492,7 +2523,6 @@ static fat32_entry_t fents[32];
 static int fcount, fsel, fready;
 
 static char bpath[64] = "start";
-static char bpage[4096];
 static int bscroll;
 
 static char term_line[128];
