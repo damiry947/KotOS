@@ -302,7 +302,7 @@ static void splash(void)
     cputs(0x08, "-----------------\n");
     cputs(0x0E, "   > ^ <     ");
     cputs(0x0A, "ОС     ");
-    cputs(0x07, "KotOS 2.0\n");
+    cputs(0x07, "KotOS 2.1\n");
     msleep(80);
     cputs(0x0E, "             ");
     cputs(0x0A, "Ядро   ");
@@ -330,7 +330,7 @@ static int hist_n = 0;
 static u32 boot_sec = 0;
 static u32 mem_upper_kb;
 
-#define KOTOS_VERSION "2.0"
+#define KOTOS_VERSION "2.1"
 #define CFG_FILE "kotos.conf"
 #define CFG_CITY_MAX 24
 
@@ -2096,7 +2096,7 @@ static void run_command(const char *cmd)
         puts(total ? "mmap" : "mem_upper");
         puts(")\n");
     } else if (streq(verb, "sysinfo") || streq(verb, "uname")) {
-        puts("KotOS 2.0 i386 Multiboot\n");
+        puts("KotOS 2.1 i386 Multiboot\n");
     } else if (streq(verb, "who") || streq(verb, "whoami")) {
         puts("root\n");
     } else if (streq(verb, "rename") || streq(verb, "ren")) {
@@ -2858,7 +2858,7 @@ static void draw_start_menu(void)
     int i, h = menu_height();
     int y = (int)fb_h - TASKBAR_H - h - 8;
     round_rect(8, (u32)y, 300, (u32)h, 0x0C1424, 16);
-    draw_text(24, (u32)(y + 14), "KotOS 2.0", UI_ACCENT, 0x0C1424);
+    draw_text(24, (u32)(y + 14), "KotOS 2.1", UI_ACCENT, 0x0C1424);
     for (i = 0; i < APP_COUNT; i++) {
         int ry = y + 44 + i * 48;
         round_rect(22, (u32)(ry + 8), 26, 26, app_color(i), 8);
@@ -2971,7 +2971,7 @@ static void app_files(int i)
 }
 
 static const char *browser_start_page =
-    "# KotOS 2.0\n"
+    "# KotOS 2.1\n"
     "\n"
     "Свой браузер: локальные страницы и файлы.\n"
     "\n"
@@ -3105,7 +3105,7 @@ static void app_about(int i)
 {
     kotwin *w = &wins[i];
     u32 x = (u32)w->x + 16, y = (u32)w->y + 54;
-    draw_text(x, y, "KotOS 2.0", UI_ACCENT, UI_WIN);
+    draw_text(x, y, "KotOS 2.1", UI_ACCENT, UI_WIN);
     y += 26;
     draw_text(x, y, "Своё ядро, без Linux.", UI_TEXT, UI_WIN);
     y += 22;
