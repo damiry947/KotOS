@@ -66,7 +66,12 @@ static u16 io;
 static u8 mac[6];
 static int ready;
 static u32 my_ip = NET_IP(10, 0, 2, 15);
+static void tcp_input(const u8 *f, u32 n);
 static int arp_reply;
+static u32 arp_ip;
+static u8 arp_mac[6];
+static int ping_reply;
+static u32 n_ip6, n_tcp_in;
 
 static u8 rxbuf[8192 + 16] __attribute__((aligned(16)));
 static u8 txbuf[2048] __attribute__((aligned(16)));
@@ -316,8 +321,20 @@ static int e1000_poll(void)
         u8 *f = e_rxbp + (u32)e_rx_cur * E_BUF_SZ;
         if (f[12] == 0x08 && f[13] == 0x06) {
             u16 op = (u16)((f[20] << 8) | f[21]);
-            if (op == 2)
+            if (op == 2) {
+                int k;
                 arp_reply = 1;
+                for (k = 0; k < 6; k++)
+                    arp_mac[k] = f[22 + k];
+                arp_ip = ((u32)f[28] << 24) | ((u32)f[29] << 16) |
+                         ((u32)f[30] << 8) | f[31];
+            }
+        }
+        if (f[12] == 0x08 && f[13] == 0x00 && f[23] == 1 && f[34] == 0)
+            ping_reply = 1;
+        if (f[12] == 0x08 && f[13] == 0x00 && f[23] == 6) {
+            n_ip6++;
+            tcp_input(f, len);
         }
     }
     d->status = 0;
@@ -479,9 +496,17 @@ int net_poll_rx(void)
         u8 *f = p + 4;
         if (f[12] == 0x08 && f[13] == 0x06) {
             u16 op = (u16)((f[20] << 8) | f[21]);
-            if (op == 2)
+            if (op == 2) {
+                int k;
                 arp_reply = 1;
+                for (k = 0; k < 6; k++)
+                    arp_mac[k] = f[22 + k];
+                arp_ip = ((u32)f[28] << 24) | ((u32)f[29] << 16) |
+                         ((u32)f[30] << 8) | f[31];
+            }
         }
+        if (f[12] == 0x08 && f[13] == 0x00 && f[23] == 1 && f[34] == 0)
+            ping_reply = 1;
     }
     rx_off = (u16)((rx_off + len + 4 + 3) & ~3u);
     noutw(io + R_CAPR, (u16)(rx_off - 16));
@@ -554,6 +579,244 @@ int net_rx_probe(void)
         while (net_poll_rx())
             return 1;
     }
+    return 0;
+}
+
+
+/* ---------- минимальный TCP-клиент ---------- */
+
+static u32 t_seq, t_ack;
+static u16 t_sport, t_rport;
+static u32 t_rip;
+static int t_syn_ok, t_fin;
+static u8 t_rx[2048];
+static u32 t_rxlen;
+
+static u16 csum16(const u8 *p, int n)
+{
+    u32 sum = 0;
+    int i;
+    for (i = 0; i + 1 < n; i += 2)
+        sum += (u32)((p[i] << 8) | p[i + 1]);
+    if (n & 1)
+        sum += (u32)p[n - 1] << 8;
+    while (sum >> 16)
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    return (u16)~sum;
+}
+
+static u16 tcp_csum(const u8 *seg, int n, u32 src, u32 dst)
+{
+    u8 ph[12];
+    u32 sum = 0;
+    int i;
+
+    ph[0] = (u8)(src >> 24); ph[1] = (u8)(src >> 16);
+    ph[2] = (u8)(src >> 8);  ph[3] = (u8)src;
+    ph[4] = (u8)(dst >> 24); ph[5] = (u8)(dst >> 16);
+    ph[6] = (u8)(dst >> 8);  ph[7] = (u8)dst;
+    ph[8] = 0; ph[9] = 6;
+    ph[10] = (u8)(n >> 8); ph[11] = (u8)n;
+
+    for (i = 0; i + 1 < n; i += 2)
+        sum += (u32)((seg[i] << 8) | seg[i + 1]);
+    if (n & 1)
+        sum += (u32)seg[n - 1] << 8;
+    for (i = 0; i < 12; i += 2)
+        sum += (u32)((ph[i] << 8) | ph[i + 1]);
+    while (sum >> 16)
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    return (u16)~sum;
+}
+
+static int tcp_send(u8 flags, const u8 *data, u32 len)
+{
+    u8 f[14 + 20 + 20 + 256];
+    u32 i, total = 20 + 20 + len;
+    u16 sum;
+
+    if (len > 256)
+        return 0;
+    for (i = 0; i < 54 + len; i++)
+        f[i] = 0;
+    for (i = 0; i < 6; i++)
+        f[i] = arp_mac[i];
+    for (i = 0; i < 6; i++)
+        f[6 + i] = mac[i];
+    f[12] = 0x08; f[13] = 0x00;
+    f[14] = 0x45;
+    f[16] = (u8)(total >> 8); f[17] = (u8)total;
+    f[18] = (u8)(t_seq >> 8); f[19] = (u8)t_seq;
+    f[22] = 64; f[23] = 6;
+    f[26] = (u8)(my_ip >> 24); f[27] = (u8)(my_ip >> 16);
+    f[28] = (u8)(my_ip >> 8); f[29] = (u8)my_ip;
+    f[30] = (u8)(t_rip >> 24); f[31] = (u8)(t_rip >> 16);
+    f[32] = (u8)(t_rip >> 8); f[33] = (u8)t_rip;
+    sum = ip_sum(f + 14, 20);
+    f[24] = (u8)(sum >> 8); f[25] = (u8)sum;
+
+    f[34] = (u8)(t_sport >> 8); f[35] = (u8)t_sport;
+    f[36] = (u8)(t_rport >> 8); f[37] = (u8)t_rport;
+    f[38] = (u8)(t_seq >> 24); f[39] = (u8)(t_seq >> 16);
+    f[40] = (u8)(t_seq >> 8); f[41] = (u8)t_seq;
+    f[42] = (u8)(t_ack >> 24); f[43] = (u8)(t_ack >> 16);
+    f[44] = (u8)(t_ack >> 8); f[45] = (u8)t_ack;
+    f[46] = 0x50; f[47] = flags;
+    f[48] = 0x20; f[49] = 0x00;
+    f[50] = 0; f[51] = 0; f[52] = 0; f[53] = 0;
+    for (i = 0; i < len; i++)
+        f[54 + i] = data[i];
+
+    sum = tcp_csum(f + 34, 20 + len, my_ip, t_rip);
+    f[50] = (u8)(sum >> 8); f[51] = (u8)sum;
+
+    return net_send_frame(f, 54 + len);
+}
+
+static void tcp_input(const u8 *f, u32 n)
+{
+    u32 ihl, off, seq, ack, plen;
+    u8 flags;
+    const u8 *t;
+
+    if (n < 54)
+        return;
+    ihl = (u32)(f[14] & 0x0F) * 4;
+    if (f[23] != 6)
+        return;
+    off = 14 + ihl;
+    if (n < off + 20)
+        return;
+    if (((u16)((f[off + 2] << 8) | f[off + 3])) != t_sport)
+        return;
+    seq = ((u32)f[off + 4] << 24) | ((u32)f[off + 5] << 16) |
+          ((u32)f[off + 6] << 8) | f[off + 7];
+    ack = ((u32)f[off + 8] << 24) | ((u32)f[off + 9] << 16) |
+          ((u32)f[off + 10] << 8) | f[off + 11];
+    flags = f[off + 13];
+    plen = n - off - 20;
+    n_tcp_in++;
+
+    t = f + off + 20;
+    if ((flags & 0x12) == 0x12) { /* SYN|ACK */
+        t_ack = seq + 1;
+        t_syn_ok = 1;
+        return;
+    }
+    if (plen && t_rxlen + plen <= sizeof t_rx) {
+        u32 i;
+        for (i = 0; i < plen; i++)
+            t_rx[t_rxlen + i] = t[i];
+        t_rxlen += plen;
+        t_ack = seq + plen;
+        (void)ack;
+    }
+    if (flags & 0x01)
+        t_fin = 1;
+}
+
+int net_http_get(u32 ip, u16 port, const char *path, u8 *out, u32 max)
+{
+    char req[128];
+    u32 i, t, n = 0;
+
+    if (!ready || !arp_reply)
+        return 0;
+    t_rip = ip;
+    t_rport = port;
+    t_sport = 40000 + (u16)(arp_ip & 0x3F);
+    t_seq = 0x10000;
+    t_ack = 0;
+    t_syn_ok = 0;
+    t_fin = 0;
+    t_rxlen = 0;
+
+    tcp_send(0x02, 0, 0);
+    for (t = 0; t < 3000 && !t_syn_ok; t++) {
+        while (net_poll_rx())
+            ;
+        delay_loop(500);
+    }
+    if (!t_syn_ok)
+        return 0;
+
+    t_seq = 0x10001;
+    tcp_send(0x10, 0, 0);
+
+    {
+        const char *p = "GET ";
+        const char *h = " HTTP/1.0\r\nHost: 10.0.2.2\r\n\r\n";
+        u32 k = 0;
+        while (*p) req[k++] = *p++;
+        while (*path) req[k++] = *path++;
+        while (*h) req[k++] = *h++;
+        req[k] = 0;
+        n = k;
+    }
+    tcp_send(0x18, (const u8 *)req, n);
+    t_seq += n;
+
+    for (t = 0; t < 8000 && !t_fin && t_rxlen < max; t++) {
+        while (net_poll_rx())
+            ;
+        delay_loop(500);
+    }
+    for (i = 0; i < t_rxlen && i < max; i++)
+        out[i] = t_rx[i];
+    return t_rxlen < max ? t_rxlen : max;
+}
+
+int net_ping(u32 ip)
+{
+    u8 f[64];
+    u32 i, t;
+    u16 sum;
+
+    if (!ready || !arp_reply)
+        return 0;
+    for (i = 0; i < 14 + 20 + 12; i++)
+        f[i] = 0;
+    for (i = 0; i < 6; i++)
+        f[i] = arp_mac[i];
+    for (i = 0; i < 6; i++)
+        f[6 + i] = mac[i];
+    f[12] = 0x08; f[13] = 0x00;
+    f[14] = 0x45;
+    f[16] = 0; f[17] = 32;
+    f[18] = 0x77; f[19] = 0x01;
+    f[22] = 64;
+    f[23] = 1;
+    f[26] = (u8)(my_ip >> 24); f[27] = (u8)(my_ip >> 16);
+    f[28] = (u8)(my_ip >> 8);  f[29] = (u8)my_ip;
+    f[30] = (u8)(ip >> 24); f[31] = (u8)(ip >> 16);
+    f[32] = (u8)(ip >> 8);  f[33] = (u8)ip;
+    sum = ip_sum(f + 14, 20);
+    f[24] = (u8)(sum >> 8); f[25] = (u8)sum;
+    f[34] = 8; f[35] = 0; f[36] = 0; f[37] = 0;
+    f[38] = 0x12; f[39] = 0x34; f[40] = 0; f[41] = 1;
+    sum = ip_sum(f + 34, 8);
+    f[36] = (u8)(sum >> 8); f[37] = (u8)sum;
+
+    ping_reply = 0;
+    if (!net_send_frame(f, 42))
+        return 0;
+    for (t = 0; t < 4000; t++) {
+        while (net_poll_rx())
+            ;
+        if (ping_reply)
+            return 1;
+        delay_loop(500);
+    }
+    return 0;
+}
+
+u32 net_dbg_tcp(int i)
+{
+    if (i == 0) return n_ip6;
+    if (i == 1) return n_tcp_in;
+    if (i == 2) return (u32)t_syn_ok;
+    if (i == 3) return (u32)t_rxlen;
+    if (i == 4) return (u32)e_rx_cur;
     return 0;
 }
 

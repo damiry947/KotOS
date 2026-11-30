@@ -1417,6 +1417,10 @@ static void cmd_net(void)
     puts("Шлюз 10.0.2.2: ");
     ok = net_arp_probe(NET_IP(10, 0, 2, 2), 1500);
     puts(ok ? "ARP ответил\n" : "нет ответа\n");
+    if (ok) {
+        puts("ICMP 10.0.2.2: ");
+        puts(net_ping(NET_IP(10, 0, 2, 2)) ? "ответ\n" : "нет ответа\n");
+    }
     puts("ring:");
     {
         u32 bi;
@@ -1456,6 +1460,42 @@ static void cmd_net(void)
     putu(net_dbg_cra());
     puts(" crB=");
     putu(net_dbg_crb());
+    putc('\n');
+}
+
+static void cmd_wget(void)
+{
+    static u8 buf[512];
+    u32 n, i;
+
+    puts("wget 10.0.2.2:8000/ ...\n");
+    if (!net_init()) {
+        puts("Сеть: нет\n");
+        return;
+    }
+    if (!net_arp_probe(NET_IP(10, 0, 2, 2), 2000)) {
+        puts("ARP: нет ответа\n");
+        return;
+    }
+    n = net_http_get(NET_IP(10, 0, 2, 2), 8000, "/", buf, (u32)sizeof buf - 1);
+    if (!n) {
+        puts("HTTP: нет ответа  tcp_in=");
+        putu(net_dbg_tcp(0));
+        puts(" parsed=");
+        putu(net_dbg_tcp(1));
+        puts(" syn=");
+        putu(net_dbg_tcp(2));
+        puts("\n");
+        return;
+    }
+    buf[n] = 0;
+    puts("HTTP: ");
+    putu(n);
+    puts(" байт\n");
+    for (i = 0; i < n && i < 200; i++) {
+        if (buf[i] != '\r')
+            putc(buf[i]);
+    }
     putc('\n');
 }
 
@@ -2067,6 +2107,8 @@ static void run_command(const char *cmd)
         cmd_fput(arg);
     } else if (streq(verb, "net")) {
         cmd_net();
+    } else if (streq(verb, "wget")) {
+        cmd_wget();
     } else if (streq(verb, "disk")) {
         cmd_disk();
     } else if (streq(verb, "memmap")) {
