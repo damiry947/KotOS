@@ -1431,6 +1431,143 @@ static void cmd_net(void)
     puts(ok ? "ARP ответил\n" : "нет ответа\n");
 }
 
+
+static int calc_err;
+static int calc_sum(const char **p);
+
+static void calc_skip(const char **p)
+{
+    while (**p == ' ')
+        (*p)++;
+}
+
+static int calc_atom(const char **p)
+{
+    int v;
+
+    calc_skip(p);
+    if (**p == '(') {
+        (*p)++;
+        v = calc_sum(p);
+        calc_skip(p);
+        if (**p == ')')
+            (*p)++;
+        else
+            calc_err = 1;
+        return v;
+    }
+    if (**p == '-') {
+        (*p)++;
+        return -calc_atom(p);
+    }
+    if (**p == '+') {
+        (*p)++;
+        return calc_atom(p);
+    }
+    if (**p >= '0' && **p <= '9') {
+        v = 0;
+        while (**p >= '0' && **p <= '9') {
+            v = v * 10 + (**p - '0');
+            (*p)++;
+        }
+        return v;
+    }
+    calc_err = 1;
+    return 0;
+}
+
+static int calc_mul(const char **p)
+{
+    int v = calc_atom(p);
+    for (;;) {
+        char c;
+        calc_skip(p);
+        c = **p;
+        if (c == '*') {
+            (*p)++;
+            v *= calc_atom(p);
+        } else if (c == '/') {
+            int d;
+            (*p)++;
+            d = calc_atom(p);
+            if (!d) {
+                calc_err = 2;
+                return 0;
+            }
+            v /= d;
+        } else if (c == '%') {
+            int d;
+            (*p)++;
+            d = calc_atom(p);
+            if (!d) {
+                calc_err = 2;
+                return 0;
+            }
+            v %= d;
+        } else {
+            return v;
+        }
+    }
+}
+
+static int calc_sum(const char **p)
+{
+    int v = calc_mul(p);
+    for (;;) {
+        char c;
+        calc_skip(p);
+        c = **p;
+        if (c == '+') {
+            (*p)++;
+            v += calc_mul(p);
+        } else if (c == '-') {
+            (*p)++;
+            v -= calc_mul(p);
+        } else {
+            return v;
+        }
+    }
+}
+
+static int calc_eval(const char *s, int *ok)
+{
+    const char *p = s;
+    int v;
+    calc_err = 0;
+    v = calc_sum(&p);
+    calc_skip(&p);
+    if (*p)
+        calc_err = 1;
+    *ok = calc_err ? 0 : 1;
+    return v;
+}
+
+static void cmd_calc(const char *a0)
+{
+    const char *a = a0;
+    int ok;
+    int v;
+
+    while (*a == ' ')
+        a++;
+    if (!*a) {
+        puts("calc <выражение>, например: calc (2+3)*4\n");
+        return;
+    }
+    v = calc_eval(a, &ok);
+    if (!ok) {
+        puts(calc_err == 2 ? "Деление на ноль\n" : "Ошибка в выражении\n");
+        return;
+    }
+    if (v < 0) {
+        putc('-');
+        putu((u32)(-v));
+    } else {
+        putu((u32)v);
+    }
+    putc('\n');
+}
+
 static char bpage[4096];
 
 static void cmd_bpage(void)
@@ -2122,6 +2259,8 @@ static void run_command(const char *cmd)
         cmd_netdebug();
     } else if (streq(verb, "dhcp")) {
         cmd_dhcp();
+    } else if (streq(verb, "calc")) {
+        cmd_calc(arg);
     } else if (streq(verb, "disk")) {
         cmd_disk();
     } else if (streq(verb, "memmap")) {
@@ -2468,7 +2607,8 @@ static const unsigned char cursor_bmp[19][12] = {
 #define APP_FILES 1
 #define APP_BROWSER 2
 #define APP_ABOUT 3
-#define APP_COUNT 4
+#define APP_CALC 4
+#define APP_COUNT 5
 
 #define UI_BG1 0x0A1020
 #define UI_BG2 0x151F38
@@ -2492,7 +2632,7 @@ typedef struct {
 } kotwin;
 
 static kotwin wins[APP_COUNT];
-static int zorder[APP_COUNT] = {0, 1, 2, 3};
+static int zorder[APP_COUNT] = {0, 1, 2, 3, 4};
 static int start_open;
 static int menu_sel;
 
@@ -2753,14 +2893,16 @@ static const char *app_name(int i)
 {
     return i == APP_TERM ? "Терминал" :
            i == APP_FILES ? "Файлы" :
-           i == APP_BROWSER ? "Браузер" : "Система";
+           i == APP_BROWSER ? "Браузер" :
+           i == APP_CALC ? "Калькулятор" : "Система";
 }
 
 static u32 app_color(int i)
 {
     return i == APP_TERM ? UI_ACCENT :
            i == APP_FILES ? UI_OK :
-           i == APP_BROWSER ? UI_ACCENT2 : 0xF59E0B;
+           i == APP_BROWSER ? UI_ACCENT2 :
+           i == APP_CALC ? 0x60A5FA : 0xF59E0B;
 }
 
 static void draw_taskbar(void)
@@ -2819,7 +2961,8 @@ static void draw_start_menu(void)
         draw_text(58, (u32)(ry + 24),
                   i == APP_TERM ? "шелл и команды" :
                   i == APP_FILES ? "диск FAT32" :
-                  i == APP_BROWSER ? "локальные страницы" : "версия 2.1",
+                  i == APP_BROWSER ? "локальные страницы" :
+                  i == APP_CALC ? "арифметика" : "версия 2.1",
                   UI_MUTED, 0x0C1424);
     }
     rect(20, (u32)(y + h - 36), 276, 1, UI_LINE);
@@ -3077,6 +3220,138 @@ static void ip_str(u32 ip, char *o)
     o[k] = 0;
 }
 
+
+static char calc_buf[64];
+
+static void int_str(int v, char *o)
+{
+    char t[12];
+    int n = 0, k = 0;
+    unsigned int u = (v < 0) ? (unsigned int)(-v) : (unsigned int)v;
+    if (!u)
+        t[n++] = '0';
+    while (u) {
+        t[n++] = (char)('0' + u % 10);
+        u /= 10;
+    }
+    if (v < 0)
+        o[k++] = '-';
+    while (n)
+        o[k++] = t[--n];
+    o[k] = 0;
+}
+
+static void calc_take(char ch)
+{
+    int ok, v, l = 0, r;
+    char out[24];
+
+    if (ch == 'C' || ch == 'c') {
+        calc_buf[0] = 0;
+        return;
+    }
+    if (ch == '=' || ch == '\n' || ch == '\r') {
+        if (!calc_buf[0])
+            return;
+        v = calc_eval(calc_buf, &ok);
+        if (!ok) {
+            str_copy(calc_buf, calc_err == 2 ? "деление на 0" : "ошибка", sizeof calc_buf);
+        } else {
+            int_str(v, out);
+            str_copy(calc_buf, out, sizeof calc_buf);
+        }
+        return;
+    }
+    if (ch == 'x')
+        ch = '*';
+    while (calc_buf[l])
+        l++;
+    if (l + 1 < (int)sizeof calc_buf) {
+        calc_buf[l] = ch;
+        calc_buf[l + 1] = 0;
+        r = l + 1;
+    }
+    (void)r;
+}
+
+static const char calc_lbl[18] = { 'C', '(', ')', '/',
+                                   '7', '8', '9', '*',
+                                   '4', '5', '6', '-',
+                                   '1', '2', '3', '+',
+                                   '0', '=' };
+
+static void calc_mouse(int rx, int ry)
+{
+    int pad = 12, gap = 8, bw, bh = 42, top = 116, col, row;
+    int w = wins[APP_CALC].w;
+
+    bw = (w - 2 * pad - 3 * gap) / 4;
+    if (rx < pad || rx >= pad + 4 * bw + 3 * gap)
+        return;
+    if (ry < top || ry >= top + 5 * bh + 4 * gap)
+        return;
+    col = (rx - pad) / (bw + gap);
+    row = (ry - top) / (bh + gap);
+    if (col > 3 || row > 4)
+        return;
+    if (row == 4)
+        calc_take(col < 2 ? '0' : '=');
+    else
+        calc_take(calc_lbl[row * 4 + col]);
+}
+
+static void app_calc(int i)
+{
+    kotwin *k = &wins[i];
+    int x = k->x, y = k->y, w = k->w;
+    int pad = 12, gap = 8, bw, bh = 42, top = y + 116, col, row, l;
+    char disp[64];
+    u32 cw = UI_WIN;
+
+    bw = (w - 2 * pad - 3 * gap) / 4;
+    round_rect((u32)(x + pad), (u32)(y + 52), (u32)(w - 2 * pad), 52, 0x0B1220, 10);
+    l = 0;
+    while (calc_buf[l] && l < 30) {
+        disp[l] = calc_buf[l];
+        l++;
+    }
+    disp[l] = 0;
+    if (!l) {
+        disp[0] = '0';
+        disp[1] = 0;
+        l = 1;
+    }
+    draw_text((u32)(x + w - pad - 10 - l * 8), (u32)(y + 68), disp, UI_TEXT, cw);
+
+    for (row = 0; row < 5; row++) {
+        for (col = 0; col < 4; col++) {
+            int bx, by, bwid;
+            char lab[2];
+            u32 bg;
+
+            if (row == 4 && col == 1)
+                continue;
+            if (row == 4 && col == 3)
+                continue;
+            bwid = bw;
+            if (row == 4 && col == 0)
+                bwid = bw * 2 + gap;
+            if (row == 4 && col == 2)
+                bwid = bw * 2 + gap;
+            bx = x + pad + col * (bw + gap);
+            by = top + row * (bh + gap);
+            bg = (row == 0 && col == 0) ? 0x7F1D1D :
+                 (row == 4 && col == 2) ? 0x14532D :
+                 (col == 3 || row == 0) ? 0x1E293B : 0x22304A;
+            round_rect((u32)bx, (u32)by, (u32)bwid, (u32)bh, bg, 10);
+            lab[0] = (row == 4 && col == 0) ? '0' :
+                     (row == 4 && col == 2) ? '=' : calc_lbl[row * 4 + col];
+            lab[1] = 0;
+            draw_text((u32)(bx + bwid / 2 - 4), (u32)(by + 13), lab, UI_TEXT, bg);
+        }
+    }
+}
+
 static void app_about(int i)
 {
     kotwin *w = &wins[i];
@@ -3161,6 +3436,8 @@ static void draw_window(int i)
         app_files(i);
     } else if (k->kind == APP_BROWSER) {
         browser_draw(i);
+    } else if (k->kind == APP_CALC) {
+        app_calc(i);
     } else {
         app_about(i);
     }
@@ -3278,6 +3555,9 @@ static void gui_run(void)
     wins[APP_ABOUT].x = 760; wins[APP_ABOUT].y = 430;
     wins[APP_ABOUT].w = 320; wins[APP_ABOUT].h = 300;
     wins[APP_ABOUT].title = "О системе"; wins[APP_ABOUT].visible = 0; wins[APP_ABOUT].kind = APP_ABOUT;
+    wins[APP_CALC].x = 700; wins[APP_CALC].y = 90;
+    wins[APP_CALC].w = 300; wins[APP_CALC].h = 380;
+    wins[APP_CALC].title = "Калькулятор"; wins[APP_CALC].visible = 0; wins[APP_CALC].kind = APP_CALC;
     for (i = 0; i < APP_COUNT; i++) {
         wins[i].minimized = 0;
         wins[i].maximized = 0;
@@ -3286,7 +3566,8 @@ static void gui_run(void)
     zorder[0] = APP_FILES;
     zorder[1] = APP_BROWSER;
     zorder[2] = APP_ABOUT;
-    zorder[3] = APP_TERM;
+    zorder[3] = APP_CALC;
+    zorder[4] = APP_TERM;
 
     start_open = 0;
     browser_load("start");
@@ -3348,6 +3629,9 @@ static void gui_run(void)
                                 int wx, wy, ww, wh;
                                 win_rect(w, &wx, &wy, &ww, &wh);
                                 focus(w);
+                                if (wins[w].kind == APP_CALC && mouse_y > wy + 42 &&
+                                    mouse_y < wy + wh - 20 && mouse_x < wx + ww - 20)
+                                    calc_mouse(mouse_x - wx, mouse_y - wy);
                                 if (mouse_x >= wx + ww - 32 && mouse_y < wy + 36) {
                                     wins[w].visible = 0;
                                 } else if (mouse_x >= wx + ww - 60 && mouse_x < wx + ww - 34 &&
@@ -3476,6 +3760,14 @@ static void gui_run(void)
                     browser_fetch();
                     bscroll = 0;
                 }
+            } else if (top == APP_CALC) {
+                if ((c >= '0' && c <= '9') || c == '+' || c == '-' ||
+                    c == '*' || c == '/' || c == '(' || c == ')')
+                    calc_take((char)c);
+                else if (c == '\n' || c == '=')
+                    calc_take('=');
+                else if (c == 'c' || c == 'C')
+                    calc_take('C');
             }
             scene();
         }
