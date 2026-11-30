@@ -1454,6 +1454,12 @@ static void cmd_net(void)
     putu(net_dbg_rx());
     puts(" CR=");
     putu(net_dbg_cr());
+    puts(" RCR=");
+    putu(net_dbg_rtl(0));
+    puts(" ISR=");
+    putu(net_dbg_rtl(1));
+    puts(" CBR=");
+    putu(net_dbg_rtl(2));
     puts(" cr0=");
     putu(net_dbg_cr0());
     puts(" crA=");

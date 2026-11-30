@@ -379,7 +379,7 @@ int net_init(void)
     noutl(io + R_TSD0, 0);
     rx_off = 0;
     net_trace("5capr="); net_trace_u32(ninb(io + R_CR));
-    noutw(io + R_CAPR, 0);
+    noutw(io + R_CAPR, (u16)0xFFF0);
     noutb(io + R_CR, CR_TE | CR_RE);
     delay_loop(50000);
     cr_b = ninb(io + R_CR);
@@ -426,6 +426,16 @@ u32 net_dbg_tsd(void) { return last_tsd; }
 u32 net_dbg_rx(void) { return rx_count; }
 u32 net_dbg_cbr(void) { return last_cbr; }
 u32 net_dbg_cr(void) { return ninb(io + R_CR); }
+u32 net_dbg_rtl(int i)
+{
+    if (!e_rtl || !ready)
+        return 0;
+    if (i == 0) return ninl(io + R_RCR);
+    if (i == 1) return ninw(io + 0x3E);
+    if (i == 2) return ninw(io + R_CBR);
+    if (i == 3) return ninw(io + R_CAPR);
+    return 0;
+}
 u32 net_dbg_raw(u32 i) { return (u32)((u8 *)e_rxp)[i]; }
 u32 net_dbg_cmd(void) { return pci_cfg(e_dev, 0x04); }
 u32 net_dbg_rdbal(void) { return erd(E_RDBAL); }
@@ -452,26 +462,23 @@ int net_send_frame(const u8 *frame, u32 len)
         return e1000_send(frame, len);
     for (i = 0; i < len; i++)
         txbuf[i] = frame[i];
-    noutl(io + R_TSAD0, (u32)txbuf);
-    net_trace("pre tx: TSAD=");
-    net_trace_u32(ninl(io + R_TSAD0));
-    net_trace(" CR=");
-    net_trace_u32(ninb(io + R_CR));
-    noutl(io + R_TSD0, len & 0x1FFF);
-    net_trace("post TSD=");
-    net_trace_u32(ninl(io + R_TSD0));
-    for (i = 0; i < 200000; i++) {
-        u32 st = ninl(io + R_TSD0);
-        last_tsd = st;
-        if (st & 0x8000) {
-            last_tsd = st;
-            return 1;
+
+    {
+        static u16 tx_idx;
+        u16 reg = (u16)(tx_idx * 4);
+        u32 st = 0;
+
+        noutl(io + 0x20 + reg, (u32)txbuf);
+        noutl(io + 0x10 + reg, len & 0x1FFF);
+        for (i = 0; i < 100000; i++) {
+            st = ninl(io + 0x10 + reg);
+            if (st & 0x8000)
+                break;
         }
-        if (st & 0x4000)
-            return 0;
+        last_tsd = st;
+        tx_idx = (u16)((tx_idx + 1) & 3);
+        return (st & 0x8000) ? 1 : 0;
     }
-    last_tsd = ninl(io + R_TSD0);
-    return 0;
 }
 
 int net_poll_rx(void)
@@ -507,6 +514,10 @@ int net_poll_rx(void)
         }
         if (f[12] == 0x08 && f[13] == 0x00 && f[23] == 1 && f[34] == 0)
             ping_reply = 1;
+        if (f[12] == 0x08 && f[13] == 0x00 && f[23] == 6) {
+            n_ip6++;
+            tcp_input(f, len);
+        }
     }
     rx_off = (u16)((rx_off + len + 4 + 3) & ~3u);
     noutw(io + R_CAPR, (u16)(rx_off - 16));

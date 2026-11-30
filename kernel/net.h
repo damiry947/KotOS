@@ -29,6 +29,7 @@ u32 net_dbg_tsd(void);
 u32 net_dbg_rx(void);
 u32 net_dbg_cbr(void);
 u32 net_dbg_cr(void);
+u32 net_dbg_rtl(int i);
 u32 net_dbg_raw(u32 i);
 u32 net_dbg_cmd(void);
 u32 net_dbg_rdbal(void);
