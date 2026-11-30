@@ -1429,56 +1429,6 @@ static void cmd_net(void)
     puts("Шлюз 10.0.2.2: ");
     ok = net_arp_probe(NET_IP(10, 0, 2, 2), 1500);
     puts(ok ? "ARP ответил\n" : "нет ответа\n");
-    if (ok) {
-        puts("ICMP 10.0.2.2: ");
-        puts(net_ping(NET_IP(10, 0, 2, 2)) ? "ответ\n" : "нет ответа\n");
-    }
-    puts("ring:");
-    {
-        u32 bi;
-        for (bi = 0; bi < 16; bi++) {
-            putc(' ');
-            putu(net_dbg_raw(bi));
-        }
-    }
-    putc('\n');
-    puts("cmd=0x"); putu(net_dbg_cmd());
-    puts(" e_rx=0x"); putu(net_dbg_rxaddr());
-    puts(" e_rxp=0x"); putu(net_dbg_rxpadr());
-    puts(" rdbal=0x"); putu(net_dbg_rdbal());
-    puts(" rdlen="); putu(net_dbg_rdlen());
-    puts(" rctl=0x"); putu(net_dbg_rctl());
-    puts(" rdh="); putu(net_dbg_rdh());
-    puts(" rdt="); putu(net_dbg_rdt());
-    puts("\nrxprobe=");
-    putu((u32)net_rx_probe());
-    puts(" rx=0x");
-    putu(net_dbg_rxst());
-    puts(" tx ok=");
-    putu(net_dbg_tx());
-    puts(" last=");
-    putu(net_dbg_txlast());
-    puts("debug: TSD=");
-    putu(net_dbg_tsd());
-    puts(" CBR=");
-    putu(net_dbg_cbr());
-    puts(" RX=");
-    putu(net_dbg_rx());
-    puts(" CR=");
-    putu(net_dbg_cr());
-    puts(" RCR=");
-    putu(net_dbg_rtl(0));
-    puts(" ISR=");
-    putu(net_dbg_rtl(1));
-    puts(" CBR=");
-    putu(net_dbg_rtl(2));
-    puts(" cr0=");
-    putu(net_dbg_cr0());
-    puts(" crA=");
-    putu(net_dbg_cra());
-    puts(" crB=");
-    putu(net_dbg_crb());
-    putc('\n');
 }
 
 static char bpage[4096];
@@ -2544,6 +2494,7 @@ typedef struct {
 static kotwin wins[APP_COUNT];
 static int zorder[APP_COUNT] = {0, 1, 2, 3};
 static int start_open;
+static int menu_sel;
 
 static fat32_entry_t fents[32];
 static int fcount, fsel, fready;
@@ -2861,15 +2812,19 @@ static void draw_start_menu(void)
     draw_text(24, (u32)(y + 14), "KotOS 2.1", UI_ACCENT, 0x0C1424);
     for (i = 0; i < APP_COUNT; i++) {
         int ry = y + 44 + i * 48;
+        if (i == menu_sel)
+            round_rect(16, (u32)(ry + 2), 268, 42, 0x1B2A44, 10);
         round_rect(22, (u32)(ry + 8), 26, 26, app_color(i), 8);
         draw_text(58, (u32)(ry + 6), app_name(i), UI_TEXT, 0x0C1424);
         draw_text(58, (u32)(ry + 24),
                   i == APP_TERM ? "шелл и команды" :
                   i == APP_FILES ? "диск FAT32" :
-                  i == APP_BROWSER ? "локальные страницы" : "версия 2.0",
+                  i == APP_BROWSER ? "локальные страницы" : "версия 2.1",
                   UI_MUTED, 0x0C1424);
     }
     rect(20, (u32)(y + h - 36), 276, 1, UI_LINE);
+    if (menu_sel == APP_COUNT)
+        round_rect(16, (u32)(y + h - 40), 268, 32, 0x1B2A44, 10);
     draw_text(24, (u32)(y + h - 26), "Перезагрузка", UI_MUTED, 0x0C1424);
 }
 
@@ -3101,6 +3056,27 @@ static void browser_draw(int i)
     }
 }
 
+static void ip_str(u32 ip, char *o)
+{
+    int k = 0, j;
+    for (j = 3; j >= 0; j--) {
+        u32 v = (ip >> (j * 8)) & 255u;
+        char t[4];
+        int n = 0;
+        if (!v)
+            t[n++] = '0';
+        while (v) {
+            t[n++] = (char)('0' + (v % 10));
+            v /= 10;
+        }
+        while (n)
+            o[k++] = t[--n];
+        if (j)
+            o[k++] = '.';
+    }
+    o[k] = 0;
+}
+
 static void app_about(int i)
 {
     kotwin *w = &wins[i];
@@ -3113,6 +3089,23 @@ static void app_about(int i)
     y += 22;
     draw_text(x, y, "Окна, док, меню, браузер.", UI_TEXT, UI_WIN);
     y += 30;
+    y += 22;
+    if (net_link_up()) {
+        char ip[16];
+        draw_text(x, y, "Сеть: ", UI_MUTED, UI_WIN);
+        draw_text(x + 52, y, net_driver_name(), UI_TEXT, UI_WIN);
+        y += 22;
+        ip_str(net_local_ip(), ip);
+        draw_text(x, y, "IP: ", UI_MUTED, UI_WIN);
+        draw_text(x + 36, y, ip, UI_TEXT, UI_WIN);
+        y += 22;
+        ip_str(net_gw(), ip);
+        draw_text(x, y, "Шлюз: ", UI_MUTED, UI_WIN);
+        draw_text(x + 56, y, ip, UI_TEXT, UI_WIN);
+    } else {
+        draw_text(x, y, "Сеть: net или dhcp", UI_MUTED, UI_WIN);
+    }
+    y += 26;
     draw_text(x, y, "Сборка " __DATE__, UI_MUTED, UI_WIN);
 }
 
@@ -3283,7 +3276,7 @@ static void gui_run(void)
     wins[APP_BROWSER].w = 700; wins[APP_BROWSER].h = 460;
     wins[APP_BROWSER].title = "Браузер"; wins[APP_BROWSER].visible = 0; wins[APP_BROWSER].kind = APP_BROWSER;
     wins[APP_ABOUT].x = 760; wins[APP_ABOUT].y = 430;
-    wins[APP_ABOUT].w = 250; wins[APP_ABOUT].h = 220;
+    wins[APP_ABOUT].w = 320; wins[APP_ABOUT].h = 300;
     wins[APP_ABOUT].title = "О системе"; wins[APP_ABOUT].visible = 0; wins[APP_ABOUT].kind = APP_ABOUT;
     for (i = 0; i < APP_COUNT; i++) {
         wins[i].minimized = 0;
@@ -3334,6 +3327,7 @@ static void gui_run(void)
                         }
                     } else if (start_btn_hit(mouse_x, mouse_y)) {
                         start_open = 1;
+                        menu_sel = 0;
                     } else if (mouse_y >= (int)fb_h - TASKBAR_H) {
                         int t = task_hit(mouse_x, mouse_y);
                         if (t >= 0) {
@@ -3418,6 +3412,28 @@ static void gui_run(void)
             int top = zorder[APP_COUNT - 1];
             if (!wins[top].visible || wins[top].minimized)
                 top = -1;
+            if (start_open) {
+                if (c == KEY_UP) {
+                    if (menu_sel > 0) menu_sel--;
+                    scene();
+                    continue;
+                }
+                if (c == KEY_DOWN) {
+                    if (menu_sel < APP_COUNT) menu_sel++;
+                    scene();
+                    continue;
+                }
+                if (c == '\n') {
+                    int sel = menu_sel;
+                    start_open = 0;
+                    if (sel < APP_COUNT)
+                        open_app(sel);
+                    else
+                        reboot();
+                    scene();
+                    continue;
+                }
+            }
             if (c == 27) {
                 if (start_open)
                     start_open = 0;
