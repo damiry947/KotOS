@@ -2608,14 +2608,15 @@ static const unsigned char cursor_bmp[19][12] = {
 #define APP_BROWSER 2
 #define APP_ABOUT 3
 #define APP_CALC 4
-#define APP_COUNT 5
+#define APP_SETTINGS 5
+#define APP_COUNT 6
 
-#define UI_BG1 0x0A1020
-#define UI_BG2 0x151F38
+static u32 UI_BG1 = 0x0A1020;
+static u32 UI_BG2 = 0x151F38;
 #define UI_PANEL 0x0E1626
 #define UI_LINE 0x24304A
-#define UI_ACCENT 0x38BDF8
-#define UI_ACCENT2 0x8B5CF6
+static u32 UI_ACCENT = 0x38BDF8;
+static u32 UI_ACCENT2 = 0x8B5CF6;
 #define UI_OK 0x34D399
 #define UI_TEXT 0xE8EEF7
 #define UI_MUTED 0x93A4BE
@@ -2632,7 +2633,7 @@ typedef struct {
 } kotwin;
 
 static kotwin wins[APP_COUNT];
-static int zorder[APP_COUNT] = {0, 1, 2, 3, 4};
+static int zorder[APP_COUNT] = {0, 1, 2, 3, 4, 5};
 static int start_open;
 static int menu_sel;
 
@@ -2904,7 +2905,8 @@ static const char *app_name(int i)
     return i == APP_TERM ? "Терминал" :
            i == APP_FILES ? "Файлы" :
            i == APP_BROWSER ? "Браузер" :
-           i == APP_CALC ? "Калькулятор" : "Система";
+           i == APP_CALC ? "Калькулятор" :
+           i == APP_SETTINGS ? "Настройки" : "Система";
 }
 
 static u32 app_color(int i)
@@ -2912,7 +2914,8 @@ static u32 app_color(int i)
     return i == APP_TERM ? UI_ACCENT :
            i == APP_FILES ? UI_OK :
            i == APP_BROWSER ? UI_ACCENT2 :
-           i == APP_CALC ? 0x60A5FA : 0xF59E0B;
+           i == APP_CALC ? 0x60A5FA :
+           i == APP_SETTINGS ? 0x2DD4BF : 0xF59E0B;
 }
 
 static void draw_taskbar(void)
@@ -2930,17 +2933,17 @@ static void draw_taskbar(void)
     for (i = 0; i < APP_COUNT; i++) {
         u32 c;
         int active = wins[i].visible && (zorder[APP_COUNT - 1] == i) && !wins[i].minimized;
-        int hover = mouse_x >= x && mouse_x < x + 150 &&
+        int hover = mouse_x >= x && mouse_x < x + 130 &&
                     mouse_y >= (int)(fb_h - TASKBAR_H + 6) &&
                     mouse_y < (int)(fb_h - TASKBAR_H + 38);
         c = active ? 0x1D2B47 : hover ? 0x1A2740 : 0x121C30;
-        round_rect((u32)x, fb_h - TASKBAR_H + 6, 150, 32, c, 8);
+        round_rect((u32)x, fb_h - TASKBAR_H + 6, 130, 32, c, 8);
         round_rect((u32)(x + 8), fb_h - TASKBAR_H + 14, 16, 16, app_color(i), 5);
-        draw_text((u32)(x + 30), fb_h - TASKBAR_H + 14, app_name(i),
+        draw_text((u32)(x + 28), fb_h - TASKBAR_H + 14, app_name(i),
                   active ? UI_TEXT : 0x9FB0C9, c);
         if (wins[i].visible)
-            rect((u32)(x + 12), fb_h - 3, 126, 2, UI_ACCENT);
-        x += 158;
+            rect((u32)(x + 12), fb_h - 3, 106, 2, UI_ACCENT);
+        x += 136;
     }
     draw_clock();
 }
@@ -3021,9 +3024,9 @@ static int task_hit(int x, int y)
     if (y < (int)fb_h - TASKBAR_H + 4 || y >= (int)fb_h - 4)
         return -1;
     for (i = 0; i < APP_COUNT; i++) {
-        if (x >= tx && x < tx + 150)
+        if (x >= tx && x < tx + 130)
             return i;
-        tx += 158;
+        tx += 136;
     }
     return -1;
 }
@@ -3425,6 +3428,56 @@ static void draw_min_btn(u32 x, u32 y, int active)
     rect(x + 5, y + 10, 10, 2, UI_TEXT);
 }
 
+static int theme_sel;
+static const char *theme_name(int t)
+{
+    return t == 0 ? "Ночная синяя" :
+           t == 1 ? "Изумруд" :
+           t == 2 ? "Закат" : "Графит";
+}
+
+static void apply_theme(int t)
+{
+    if (t == 0) {
+        UI_ACCENT = 0x38BDF8; UI_ACCENT2 = 0x8B5CF6;
+        UI_BG1 = 0x0A1020; UI_BG2 = 0x151F38;
+    } else if (t == 1) {
+        UI_ACCENT = 0x34D399; UI_ACCENT2 = 0x22D3EE;
+        UI_BG1 = 0x06170F; UI_BG2 = 0x0E2A20;
+    } else if (t == 2) {
+        UI_ACCENT = 0xF97316; UI_ACCENT2 = 0xFB7185;
+        UI_BG1 = 0x1A0E0A; UI_BG2 = 0x2A1712;
+    } else {
+        UI_ACCENT = 0x94A3B8; UI_ACCENT2 = 0x64748B;
+        UI_BG1 = 0x0B0B10; UI_BG2 = 0x191922;
+    }
+    theme_sel = t;
+}
+
+static u32 theme_swatch(int t)
+{
+    return t == 0 ? 0x38BDF8 : t == 1 ? 0x34D399 : t == 2 ? 0xF97316 : 0x94A3B8;
+}
+
+static void app_settings(int i)
+{
+    int x = wins[i].x, y = wins[i].y, w = wins[i].w, t;
+    int ry = y + 58;
+    draw_text((u32)(x + 18), (u32)ry, "Оформление", UI_TEXT, UI_WIN);
+    ry += 24;
+    for (t = 0; t < 4; t++) {
+        if (t == theme_sel)
+            round_rect((u32)(x + 12), (u32)(ry - 4), (u32)(w - 24), 40, 0x1B2A44, 8);
+        round_rect((u32)(x + 20), (u32)(ry + 4), 22, 22, theme_swatch(t), 7);
+        draw_text((u32)(x + 52), (u32)(ry + 2), theme_name(t), UI_TEXT, UI_WIN);
+        draw_text((u32)(x + 52), (u32)(ry + 18),
+                  t == theme_sel ? "выбрана" : "Enter — применить", UI_MUTED, UI_WIN);
+        ry += 46;
+    }
+    draw_text((u32)(x + 18), (u32)(y + wins[i].h - 28),
+              "Стрелки: выбор, Enter: применить", UI_MUTED, UI_WIN);
+}
+
 static void draw_window(int i)
 {
     kotwin *k = &wins[i];
@@ -3463,6 +3516,8 @@ static void draw_window(int i)
         browser_draw(i);
     } else if (k->kind == APP_CALC) {
         app_calc(i);
+    } else if (k->kind == APP_SETTINGS) {
+        app_settings(i);
     } else {
         app_about(i);
     }
@@ -3540,6 +3595,8 @@ static int kbd_poll(void)
         return KEY_UP;
     if (sc == 0x50)
         return KEY_DOWN;
+    if (sc == 0x0F)
+        return '\t';
     c = shift_down ? kbd_map_shift[sc] : kbd_map[sc];
     return c ? (int)(u8)c : -1;
 }
@@ -3583,6 +3640,10 @@ static void gui_run(void)
     wins[APP_CALC].x = 700; wins[APP_CALC].y = 90;
     wins[APP_CALC].w = 300; wins[APP_CALC].h = 380;
     wins[APP_CALC].title = "Калькулятор"; wins[APP_CALC].visible = 0; wins[APP_CALC].kind = APP_CALC;
+    wins[APP_SETTINGS].x = 420; wins[APP_SETTINGS].y = 120;
+    wins[APP_SETTINGS].w = 380; wins[APP_SETTINGS].h = 320;
+    wins[APP_SETTINGS].title = "Настройки"; wins[APP_SETTINGS].visible = 0;
+    wins[APP_SETTINGS].kind = APP_SETTINGS;
     for (i = 0; i < APP_COUNT; i++) {
         wins[i].minimized = 0;
         wins[i].maximized = 0;
@@ -3704,8 +3765,34 @@ static void gui_run(void)
                 }
             } else {
                 click_latch = 0;
-                if (dragging >= 0 || resizing >= 0) {
+                if (dragging >= 0) {
+                    int dx = wins[dragging].x, dy = wins[dragging].y;
+                    int dw = wins[dragging].w, dh = wins[dragging].h;
+                    int mh = (int)fb_h - TASKBAR_H;
+                    if (dy <= 6) {
+                        wins[dragging].x = 0;
+                        wins[dragging].y = 0;
+                        wins[dragging].w = (int)fb_w;
+                        wins[dragging].h = mh;
+                    } else if (dx <= 6) {
+                        wins[dragging].x = 0;
+                        wins[dragging].y = 0;
+                        wins[dragging].w = (int)fb_w / 2;
+                        wins[dragging].h = mh;
+                    } else if (dx + dw >= (int)fb_w - 6) {
+                        wins[dragging].x = (int)fb_w / 2;
+                        wins[dragging].y = 0;
+                        wins[dragging].w = (int)fb_w / 2;
+                        wins[dragging].h = mh;
+                    }
+                    if (dragging == APP_TERM) {
+                        con.ox = (u32)wins[dragging].x + 10;
+                        con.oy = (u32)wins[dragging].y + 48;
+                    }
                     dragging = -1;
+                    resizing = -1;
+                    redraw = 1;
+                } else if (resizing >= 0) {
                     resizing = -1;
                     redraw = 1;
                 }
@@ -3750,6 +3837,25 @@ static void gui_run(void)
                 scene();
                 continue;
             }
+            if (c == '\t') {
+                int k, cur = APP_COUNT - 1, nx = -1;
+                for (k = APP_COUNT - 1; k >= 0; k--)
+                    if (wins[zorder[k]].visible && !wins[zorder[k]].minimized) {
+                        cur = k;
+                        break;
+                    }
+                for (k = 1; k <= APP_COUNT; k++) {
+                    int idx = zorder[(cur + k) % APP_COUNT];
+                    if (wins[idx].visible) {
+                        nx = idx;
+                        break;
+                    }
+                }
+                if (nx >= 0)
+                    open_app(nx);
+                scene();
+                continue;
+            }
             if (top == APP_TERM) {
                 if (c == '\n') {
                     putc('\n');
@@ -3784,6 +3890,13 @@ static void gui_run(void)
                     browser_fetch();
                     bscroll = 0;
                 }
+            } else if (top == APP_SETTINGS) {
+                if (c == KEY_UP && theme_sel > 0)
+                    theme_sel--;
+                else if (c == KEY_DOWN && theme_sel < 3)
+                    theme_sel++;
+                else if (c == '\n')
+                    apply_theme(theme_sel);
             } else if (top == APP_CALC) {
                 if ((c >= '0' && c <= '9') || c == '+' || c == '-' ||
                     c == '*' || c == '/' || c == '(' || c == ')')
