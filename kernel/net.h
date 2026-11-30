@@ -17,6 +17,11 @@ const char *net_driver_name(void);
 int net_arp_probe(u32 ip, u32 wa_ms);
 int net_rx_probe(void);
 int net_ping(u32 ip);
+int net_dhcp(void);
+u32 net_dhcp_dbg(int i);
+u32 net_local_ip(void);
+u32 net_mask(void);
+u32 net_gw(void);
 u32 net_dbg_tcp(int i);
 int net_http_get(u32 ip, u16 port, const char *path, u8 *out, u32 max);
 

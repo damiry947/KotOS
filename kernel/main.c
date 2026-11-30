@@ -1496,6 +1496,66 @@ static void cmd_bpage(void)
     putc('\n');
 }
 
+static void put_ip(u32 ip)
+{
+    putu((ip >> 24) & 255); putc('.');
+    putu((ip >> 16) & 255); putc('.');
+    putu((ip >> 8) & 255); putc('.');
+    putu(ip & 255);
+}
+
+static void cmd_dhcp(void)
+{
+    puts("dhcp...\n");
+    if (!net_init()) {
+        puts("Сеть: нет\n");
+        return;
+    }
+    if (!net_dhcp()) {
+        puts("DHCP: нет ответа  udp=");
+        putu(net_dhcp_dbg(0));
+        puts(" hdr=");
+        putu(net_dhcp_dbg(1));
+        puts(" type=");
+        putu(net_dhcp_dbg(2));
+        puts(" rx=");
+        putu(net_dhcp_dbg(3));
+        puts(" last=");
+        putu(net_dhcp_dbg(4));
+        puts(" rctl=");
+        putu(net_dbg_rctl());
+        puts(" rdh=");
+        putu(net_dbg_rdh());
+        puts(" rdt=");
+        putu(net_dbg_rdt());
+        puts(" ck=");
+        putu(net_dhcp_dbg(5));
+        puts(" len=");
+        putu(net_dhcp_dbg(6));
+        puts(" offer=");
+        putu(net_dhcp_dbg(7));
+        puts(" ack=");
+        putu(net_dhcp_dbg(8));
+        puts(" o0=");
+        putu(net_dhcp_dbg(10));
+        puts(" o1=");
+        putu(net_dhcp_dbg(11));
+        puts(" o2=");
+        putu(net_dhcp_dbg(12));
+        puts(" o3=");
+        putu(net_dhcp_dbg(13));
+        puts(" off35=");
+        putu(net_dhcp_dbg(14));
+        puts(" hdr4=");
+        putu(net_dhcp_dbg(15));
+        putc('\n');
+        return;
+    }
+    puts("IP:  "); put_ip(net_local_ip()); putc('\n');
+    puts("Маска: "); put_ip(net_mask()); putc('\n');
+    puts("Шлюз:  "); put_ip(net_gw()); putc('\n');
+}
+
 static void cmd_wget(void)
 {
     static u8 buf[512];
@@ -2146,6 +2206,8 @@ static void run_command(const char *cmd)
         cmd_bpage();
     } else if (streq(verb, "netdebug")) {
         cmd_netdebug();
+    } else if (streq(verb, "dhcp")) {
+        cmd_dhcp();
     } else if (streq(verb, "disk")) {
         cmd_disk();
     } else if (streq(verb, "memmap")) {
