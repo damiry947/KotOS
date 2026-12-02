@@ -2379,10 +2379,38 @@ static u32 pci_find_vga_lfb(void)
     return 0;
 }
 
+void paging_map_mmio(u32 addr);
+
+static int gfx_mb_init(void)
+{
+    volatile u32 *m = (volatile u32 *)mb_info;
+    u32 addr, pitch, w, h, bpp, type;
+    if (!m || !(m[0] & (1u << 12)))
+        return 0;
+    addr = m[22];
+    pitch = m[24];
+    w = m[25];
+    h = m[26];
+    bpp = m[27];
+    type = m[28];
+    if (type != 1 || bpp != 32 || !addr || w < 640 || h < 480 || pitch < w * 4)
+        return 0;
+    paging_map_mmio(addr);
+    fb = (u32 *)addr;
+    fb_addr = addr;
+    fb_w = w;
+    fb_h = h;
+    fb_pitch = pitch;
+    return 1;
+}
+
 static int gfx_init(void)
 {
     u32 bar;
-    u16 id = vbe_r(0);
+    u16 id;
+    if (gfx_mb_init())
+        return 1;
+    id = vbe_r(0);
     if ((id & 0xFFF0) != 0xB0C0)
         return 0;
     bar = pci_find_vga_lfb();
@@ -2404,10 +2432,30 @@ static int gfx_init(void)
     return 1;
 }
 
+static int dmg_on, dmg_x0, dmg_y0, dmg_x1, dmg_y1;
+
+static void dmg_set(int x, int y, int w, int h)
+{
+    dmg_on = 1;
+    dmg_x0 = x < 0 ? 0 : x;
+    dmg_y0 = y < 0 ? 0 : y;
+    dmg_x1 = (x + w) > (int)fb_w ? (int)fb_w : x + w;
+    dmg_y1 = (y + h) > (int)fb_h ? (int)fb_h : y + h;
+}
+
+static void dmg_all(void)
+{
+    dmg_on = 0;
+}
+
 static void px(u32 x, u32 y, u32 c)
 {
-    if (x < fb_w && y < fb_h)
-        fb[(y * fb_pitch + x * 4) / 4] = c;
+    if (x >= fb_w || y >= fb_h)
+        return;
+    if (dmg_on && ((int)x < dmg_x0 || (int)y < dmg_y0 ||
+                   (int)x >= dmg_x1 || (int)y >= dmg_y1))
+        return;
+    fb[(y * fb_pitch + x * 4) / 4] = c;
 }
 
 static void rect(u32 x, u32 y, u32 w, u32 h, u32 c)
@@ -3646,11 +3694,17 @@ static void scene(void)
     u32 x, y;
     int k, i;
     clip_reset();
-    for (y = 0; y < fb_h; y++) {
-        u32 c = mix(UI_BG1, UI_BG2, y * 255 / fb_h);
-        u32 *row = (u32 *)((u8 *)fb + y * fb_pitch);
-        for (x = 0; x < fb_w; x++)
-            row[x] = c;
+    {
+        u32 y0 = dmg_on ? (u32)dmg_y0 : 0;
+        u32 y1 = dmg_on ? (u32)dmg_y1 : fb_h;
+        u32 x0 = dmg_on ? (u32)dmg_x0 : 0;
+        u32 x1 = dmg_on ? (u32)dmg_x1 : fb_w;
+        for (y = y0; y < y1; y++) {
+            u32 c = mix(UI_BG1, UI_BG2, y * 255 / fb_h);
+            u32 *row = (u32 *)((u8 *)fb + y * fb_pitch);
+            for (x = x0; x < x1; x++)
+                row[x] = c;
+        }
     }
     draw_desktop_icons();
     for (k = 0; k < APP_COUNT; k++) {
@@ -4017,7 +4071,15 @@ static void gui_run(void)
                 else if (c == 'c' || c == 'C')
                     calc_take('C');
             }
-            scene();
+            if (top >= 0) {
+                int wx = wins[top].x, wy = wins[top].y;
+                int ww = wins[top].w, wh = wins[top].h;
+                dmg_set(wx - 4, wy - 4, ww + 8, wh + 8);
+                scene();
+                dmg_all();
+            } else {
+                scene();
+            }
         }
 
         c = (int)read_time_secs();
